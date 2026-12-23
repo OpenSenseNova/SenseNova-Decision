@@ -1,0 +1,108 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1224" height="870" viewBox="0 0 612 435" role="img" aria-labelledby="title desc">
+  <title id="title">Decision Index 0.4.1 · 文本公开评测集</title>
+  <desc id="desc">5 个模型在 37 项基准上的得分，按得分从高到低排列。</desc>
+  <defs>
+    <linearGradient id="iris" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#5F36D4"/><stop offset="1" stop-color="#AD97EB"/></linearGradient>
+    <linearGradient id="peer" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#8399B3"/><stop offset="1" stop-color="#C4D0DE"/></linearGradient>
+  <!--
+  Vector marks: @lobehub/icons-static-svg 1.107.0 (https://icons.lobehub.com/),
+  https://typesafe.ai/.
+  MIT License
+
+  Copyright (c) 2023 LobeHub
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+  -->
+    <g id="sensenova"><path d="M23 8.333h-7.333v7.334H23V8.333z" fill="#06FDB7"/><path d="M1 1v14.667h7.333V8.333h7.334V1H1z" fill="#5B2AD8"/><path d="M14.038 4.333h.17l1.459 1.456v.17l-1.63-1.626zM13.224 4.333h.17l2.273 2.268v.17l-2.443-2.438zM12.41 4.333h.17l3.087 3.08v.17l-3.257-3.25zM11.596 4.333h.17l3.9 3.892v.108h-.06l-4.01-4zM10.782 4.333h.17l4.01 4h-.17l-4.01-4zM9.968 4.333h.17l4.009 4h-.17l-4.01-4zM9.154 4.333h.17l4.009 4h-.17l-4.01-4zM8.34 4.333h.17l4.01 4h-.17l-4.01-4zM7.521 4.333h.17l4.01 4h-.17l-4.01-4zM6.707 4.333h.17l4.01 4h-.17l-4.01-4zM5.892 4.333h.17l4.009 4h-.17l-4.01-4zM5.077 4.333h.17l4.01 4h-.17l-4.01-4zM4.333 4.403v-.07h.1l4.01 4h-.11v.06l-4-3.99zM4.333 5.215v-.17l4 3.991v.17l-4-3.99zM4.333 6.027v-.17l4 3.991v.17l-4-3.99zM4.333 6.84v-.17l4 3.99v.17l-4-3.99zM4.333 7.652v-.17l4 3.99v.17l-4-3.99zM4.333 8.464v-.17l4 3.99v.17l-4-3.99zM4.333 9.276v-.17l4 3.991v.17l-4-3.991zM4.333 10.088v-.17l4 3.991v.17l-4-3.991zM4.333 10.9v-.17l4 3.991v.17l-4-3.991zM4.333 11.712v-.17l4 3.991v.134h-.036l-3.964-3.955zM4.333 12.526v-.17l3.318 3.31h-.17l-3.148-3.14zM4.333 13.34v-.169l2.502 2.496h-.17L4.333 13.34zM4.333 14.152v-.169l1.688 1.684h-.17l-1.518-1.514zM4.333 14.965v-.17l.874.872h-.17l-.704-.702zM15.667 5.146l-.815-.813h.17l.645.644v.169z" fill="#06FDB7"/><path d="M23 15.667h-7.333V23H23v-7.333z" fill="#5B2AD8"/><path d="M15.667 15.667H8.333V23h7.334v-7.333z" fill="#06FDB7"/></g>
+    <g id="perplexity"><path d="M19.785 0v7.272H22.5V17.62h-2.935V24l-7.037-6.194v6.145h-1.091v-6.152L4.392 24v-6.465H1.5V7.188h2.884V0l7.053 6.494V.19h1.09v6.49L19.786 0zm-7.257 9.044v7.319l5.946 5.234V14.44l-5.946-5.397zm-1.099-.08l-5.946 5.398v7.235l5.946-5.234V8.965zm8.136 7.58h1.844V8.349H13.46l6.105 5.54v2.655zm-8.982-8.28H2.59v8.195h1.8v-2.576l6.192-5.62zM5.475 2.476v4.71h5.115l-5.115-4.71zm13.219 0l-5.115 4.71h5.115v-4.71z" fill="#22B8CD" fill-rule="nonzero"/></g>
+    <g id="typesafe"><circle cx="12" cy="12" r="12" fill="#E551BA"/><path fill-rule="evenodd" transform="translate(5.817 3) scale(.75)" fill="#171717" d="M12.756 2.928 L12.756 7.067 L16.486 9.487 L16.487 18.652 L8.244 24 L3.732 21.073 L3.732 16.82 L0 14.399 L0 5.35 L0.355 5.118 L8.244 0 ZM5.94 20.65 L8.242 22.144 L14.275 18.227 L11.975 16.735 ZM9.022 10.332 L9.022 14.4 L5.29 16.822 L5.29 19.216 L11.197 15.383 L11.197 8.921 ZM12.756 15.384 L14.928 16.794 L14.928 10.332 L12.756 8.922 ZM2.21 13.976 L4.511 15.47 L6.812 13.976 L4.512 12.485 ZM1.559 6.193 L1.559 12.544 L3.731 11.134 L3.731 7.066 L7.464 4.643 L7.464 2.36 L1.56 6.193 ZM5.291 11.132 L7.463 12.542 L7.463 10.332 L5.292 8.921 L5.292 11.132 ZM5.94 7.487 L8.244 8.981 L10.544 7.488 L8.244 5.994 ZM9.024 4.643 L11.196 6.054 L11.196 3.774 L9.024 2.359 Z"/></g>
+    <linearGradient gradientUnits="userSpaceOnUse" id="gemini-0" x1="7" x2="11" y1="15.5" y2="12"><stop stop-color="#08B962"/><stop offset="1" stop-color="#08B962" stop-opacity="0"/></linearGradient><linearGradient gradientUnits="userSpaceOnUse" id="gemini-1" x1="8" x2="11.5" y1="5.5" y2="11"><stop stop-color="#F94543"/><stop offset="1" stop-color="#F94543" stop-opacity="0"/></linearGradient><linearGradient gradientUnits="userSpaceOnUse" id="gemini-2" x1="3.5" x2="17.5" y1="13.5" y2="12"><stop stop-color="#FABC12"/><stop offset=".46" stop-color="#FABC12" stop-opacity="0"/></linearGradient>
+    <g id="gemini"><path d="M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z" fill="#3186FF"/><path d="M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z" fill="url(#gemini-0)"/><path d="M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z" fill="url(#gemini-1)"/><path d="M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z" fill="url(#gemini-2)"/></g>
+    <g id="openai"><g fill="#111" fill-rule="evenodd"><path d="M9.205 8.658v-2.26c0-.19.072-.333.238-.428l4.543-2.616c.619-.357 1.356-.523 2.117-.523 2.854 0 4.662 2.212 4.662 4.566 0 .167 0 .357-.024.547l-4.71-2.759a.797.797 0 00-.856 0l-5.97 3.473zm10.609 8.8V12.06c0-.333-.143-.57-.429-.737l-5.97-3.473 1.95-1.118a.433.433 0 01.476 0l4.543 2.617c1.309.76 2.189 2.378 2.189 3.948 0 1.808-1.07 3.473-2.76 4.163zM7.802 12.703l-1.95-1.142c-.167-.095-.239-.238-.239-.428V5.899c0-2.545 1.95-4.472 4.591-4.472 1 0 1.927.333 2.712.928L8.23 5.067c-.285.166-.428.404-.428.737v6.898zM12 15.128l-2.795-1.57v-3.33L12 8.658l2.795 1.57v3.33L12 15.128zm1.796 7.23c-1 0-1.927-.332-2.712-.927l4.686-2.712c.285-.166.428-.404.428-.737v-6.898l1.974 1.142c.167.095.238.238.238.428v5.233c0 2.545-1.974 4.472-4.614 4.472zm-5.637-5.303l-4.544-2.617c-1.308-.761-2.188-2.378-2.188-3.948A4.482 4.482 0 014.21 6.327v5.423c0 .333.143.571.428.738l5.947 3.449-1.95 1.118a.432.432 0 01-.476 0zm-.262 3.9c-2.688 0-4.662-2.021-4.662-4.519 0-.19.024-.38.047-.57l4.686 2.71c.286.167.571.167.856 0l5.97-3.448v2.26c0 .19-.07.333-.237.428l-4.543 2.616c-.619.357-1.356.523-2.117.523zm5.899 2.83a5.947 5.947 0 005.827-4.756C22.287 18.339 24 15.84 24 13.296c0-1.665-.713-3.282-1.998-4.448.119-.5.19-.999.19-1.498 0-3.401-2.759-5.947-5.946-5.947-.642 0-1.26.095-1.88.31A5.962 5.962 0 0010.205 0a5.947 5.947 0 00-5.827 4.757C1.713 5.447 0 7.945 0 10.49c0 1.666.713 3.283 1.998 4.448-.119.5-.19 1-.19 1.499 0 3.401 2.759 5.946 5.946 5.946.642 0 1.26-.095 1.88-.309a5.96 5.96 0 004.162 1.713z"/></g></g>
+  </defs>
+  <rect width="612" height="435" fill="#fff"/>
+  <g font-family="Helvetica Neue, Arial, Liberation Sans, PingFang SC, Microsoft YaHei, sans-serif" text-anchor="middle" fill="#171C2C" style="font-variant-numeric:tabular-nums">
+    <text x="306" y="34" font-size="22" font-weight="650">文本公开评测集<tspan dx="10" font-size="16" font-weight="400" fill="#58667A">·  37 项基准</tspan></text>
+    <path d="M51.17 60V340M74.50 60V340M97.83 60V340M121.17 60V340M144.50 60V340M167.83 60V340M191.16 60V340M214.50 60V340M237.83 60V340M261.16 60V340M284.50 60V340M307.83 60V340M331.16 60V340M354.50 60V340M377.83 60V340M401.16 60V340M424.50 60V340M447.83 60V340M471.16 60V340M494.49 60V340M517.83 60V340M541.16 60V340M564.49 60V340M587.83 60V340" stroke="#F5F7FA"/>
+    <path d="M33 95H606" stroke="#F5F7FA"/>
+    <path d="M33 165H606" stroke="#F5F7FA"/>
+    <path d="M33 235H606" stroke="#F5F7FA"/>
+    <path d="M33 305H606" stroke="#F5F7FA"/>
+    <path d="M33 340H606" stroke="#D6DDE8"/>
+    <text x="26" y="344.5" font-size="13" font-weight="450" fill="#65758B" text-anchor="end">0</text>
+    <path d="M33 270H606" stroke="#EBEFF5"/>
+    <text x="26" y="274.5" font-size="13" font-weight="450" fill="#65758B" text-anchor="end">25</text>
+    <path d="M33 200H606" stroke="#EBEFF5"/>
+    <text x="26" y="204.5" font-size="13" font-weight="450" fill="#65758B" text-anchor="end">50</text>
+    <path d="M33 130H606" stroke="#EBEFF5"/>
+    <text x="26" y="134.5" font-size="13" font-weight="450" fill="#65758B" text-anchor="end">75</text>
+    <path d="M33 60H606" stroke="#EBEFF5"/>
+    <text x="26" y="64.5" font-size="13" font-weight="450" fill="#65758B" text-anchor="end">100</text>
+    <g transform="translate(16.371 0)">
+    <g><title>SenseNova Decision 4B · Text Public · 75.80</title>
+      <path d="M45.429 340V135.76a8 8 0 0 1 8 -8h41a8 8 0 0 1 8 8V340Z" fill="url(#iris)"/>
+      <rect x="47.429" y="101.76" width="53" height="21" fill="#fff"/>
+      <text x="73.929" y="117.76" font-size="18" textLength="45" lengthAdjust="spacingAndGlyphs" font-weight="700" fill="#572CC8">75.80</text>
+    </g>
+    <use xlink:href="#sensenova" transform="translate(60.429 350.5) scale(1.125)"/>
+    <text x="73.929" y="400" font-size="13" font-weight="600" fill="#572CC8" textLength="64" lengthAdjust="spacingAndGlyphs">SenseNova</text>
+    <text x="73.929" y="417" font-size="12.5" font-weight="600" fill="#572CC8" textLength="64" lengthAdjust="spacingAndGlyphs">Decision 4B</text>
+    </g>
+    <g transform="translate(49.114 0)">
+    <g><title>Perplexity Decider 27B · Text Public · 69.72</title>
+      <path d="M127.286 340V152.784a8 8 0 0 1 8 -8h41a8 8 0 0 1 8 8V340Z" fill="url(#peer)"/>
+      <rect x="129.286" y="118.784" width="53" height="21" fill="#fff"/>
+      <text x="155.786" y="134.784" font-size="18" textLength="45" lengthAdjust="spacingAndGlyphs" font-weight="600">69.72</text>
+    </g>
+    <use xlink:href="#perplexity" transform="translate(142.286 350.5) scale(1.125)"/>
+    <text x="155.786" y="400" font-size="13" font-weight="600" textLength="59" lengthAdjust="spacingAndGlyphs">Perplexity</text>
+    <text x="155.786" y="417" font-size="12.5" font-weight="450" fill="#58667A" textLength="63" lengthAdjust="spacingAndGlyphs">Decider 27B</text>
+    </g>
+    <g transform="translate(0.000 0)">
+    <g><title>TypeSafe Jev 1.14 · Text Public · 61.21</title>
+      <path d="M291 340V176.612a8 8 0 0 1 8 -8h41a8 8 0 0 1 8 8V340Z" fill="url(#peer)"/>
+      <rect x="293" y="142.612" width="53" height="21" fill="#fff"/>
+      <text x="319.5" y="158.612" font-size="18" textLength="45" lengthAdjust="spacingAndGlyphs" font-weight="600">61.21</text>
+    </g>
+    <use xlink:href="#typesafe" transform="translate(306 350.5) scale(1.125)"/>
+    <text x="319.5" y="400" font-size="13" font-weight="600" textLength="58" lengthAdjust="spacingAndGlyphs">TypeSafe</text>
+    <text x="319.5" y="417" font-size="12.5" font-weight="450" fill="#58667A" textLength="43" lengthAdjust="spacingAndGlyphs">Jev 1.14</text>
+    </g>
+    <g transform="translate(32.743 0)">
+    <g><title>Google Gemini Decision 1 · Text Public · 60.93</title>
+      <path d="M372.857 340V177.396a8 8 0 0 1 8 -8h41a8 8 0 0 1 8 8V340Z" fill="url(#peer)"/>
+      <rect x="374.857" y="143.396" width="53" height="21" fill="#fff"/>
+      <text x="401.357" y="159.396" font-size="18" textLength="45" lengthAdjust="spacingAndGlyphs" font-weight="600">60.93</text>
+    </g>
+    <use xlink:href="#gemini" transform="translate(387.857 350.5) scale(1.125)"/>
+    <text x="401.357" y="400" font-size="13" font-weight="600" textLength="46" lengthAdjust="spacingAndGlyphs">Google</text>
+    <text x="401.357" y="417" font-size="12.5" font-weight="450" fill="#58667A" textLength="94" lengthAdjust="spacingAndGlyphs">Gemini Decision 1</text>
+    </g>
+    <g transform="translate(-16.371 0)">
+    <g><title>OpenAI GPT-6 Luna · Text Public · 47.31</title>
+      <path d="M536.571 340V215.532a8 8 0 0 1 8 -8h41a8 8 0 0 1 8 8V340Z" fill="url(#peer)"/>
+      <rect x="538.571" y="181.532" width="53" height="21" fill="#fff"/>
+      <text x="565.071" y="197.532" font-size="18" textLength="45" lengthAdjust="spacingAndGlyphs" font-weight="600">47.31</text>
+    </g>
+    <use xlink:href="#openai" transform="translate(551.571 350.5) scale(1.125)"/>
+    <text x="565.071" y="400" font-size="13" font-weight="600" textLength="49" lengthAdjust="spacingAndGlyphs">OpenAI</text>
+    <text x="565.071" y="417" font-size="12.5" font-weight="450" fill="#58667A" textLength="64" lengthAdjust="spacingAndGlyphs">GPT-6 Luna</text>
+    </g>
+  </g>
+</svg>

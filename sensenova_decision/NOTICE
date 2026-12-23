@@ -1,0 +1,11 @@
+SenseNova-Decision-4B inference
+
+SenseNova provides this PyTorch inference implementation under the
+Apache License, Version 2.0. See ../LICENSE for the license text.
+
+The backbone configuration is based on Qwen3.5.
+Copyright 2026 Alibaba Cloud. Licensed under the Apache License, Version 2.0.
+See ../licenses/Qwen-Apache-2.0.txt.
+
+Flash Linear Attention components retain their MIT license.
+See ../licenses/FLA-MIT.txt.

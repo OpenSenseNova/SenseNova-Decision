@@ -1,0 +1,8 @@
+*.sh text eol=lf
+*.cmd text eol=crlf
+*.json text eol=lf
+*.md text eol=lf
+*.py text eol=lf
+*.png binary
+*.mp4 binary
+src/llama.cpp/** -text linguist-vendored

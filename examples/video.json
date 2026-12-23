@@ -1,0 +1,25 @@
+{
+  "state": "观察包裹通过传送带的过程。",
+  "videos": [
+    {
+      "path": "examples/assets/conveyor.mp4"
+    }
+  ],
+  "questions": {
+    "sequence": {
+      "type": "choice",
+      "instructions": "从视频开始到结束，三个包裹按什么顺序经过画面？",
+      "criteria": {
+        "red_blue_yellow": "红色、蓝色、黄色",
+        "yellow_red_blue": "黄色、红色、蓝色",
+        "blue_red_yellow": "蓝色、红色、黄色",
+        "blue_yellow_red": "蓝色、黄色、红色"
+      }
+    },
+    "red_parcel": {
+      "type": "temporal_grounding",
+      "instructions": "红色包裹从画面左侧进入，直到从右侧完全离开的整个过程",
+      "video": 0
+    }
+  }
+}

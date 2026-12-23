@@ -1,0 +1,17 @@
+{
+  "state": "I am in Shanghai and just got an alert for a $1,280 charge at a US merchant. I did not make this purchase. Please freeze my credit card immediately and investigate the charge.",
+  "questions": {
+    "intent": {
+      "type": "choice",
+      "instructions": "Which service should handle the most urgent request?",
+      "criteria": {
+        "installments": "Pay a bill in installments",
+        "freeze_card": "Freeze a card after suspected fraud",
+        "credit_limit": "Request a higher credit limit",
+        "exchange_rate": "Check exchange rates",
+        "loan": "Ask about a personal loan",
+        "other": "Other"
+      }
+    }
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "model": "SenseNova-Decision",
+  "state": {
+    "order": {"destination": "杭州", "parcels": 1},
+    "scans": ["原面单显示苏州", "重新打印后复扫，面单显示杭州"],
+    "loaded": false
+  },
+  "questions": {
+    "issue": {
+      "type": "choice",
+      "instructions": {"task": "原面单与订单有何不同？", "fields": ["order", "scans"]},
+      "criteria": {
+        "address": {"description": "收件城市不同"},
+        "quantity": "包裹数量不同",
+        "none": "一致"
+      }
+    },
+    "loaded": {
+      "type": "noul",
+      "instructions": "包裹已装车吗？",
+      "criteria": {"true": "已有明确的装车记录"}
+    },
+    "verification": {
+      "type": "score",
+      "instructions": "面单纠正工作完成到哪一步？",
+      "criteria": [
+        {"stage": "发现问题"},
+        {"stage": "重印面单", "verified": false},
+        {"stage": "复扫通过", "verified": true}
+      ]
+    }
+  }
+}

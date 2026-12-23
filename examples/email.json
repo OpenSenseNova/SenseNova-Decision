@@ -1,0 +1,15 @@
+{
+  "state": "一封自称来自 IT 安全中心的邮件称，企业账号将在两小时后被锁定，要求收件人通过外部链接提交工号、当前密码和手机验证码。",
+  "questions": {
+    "category": {
+      "type": "choice",
+      "instructions": "根据邮件内容，选择最符合的邮件类型。",
+      "criteria": {
+        "it_notice": "正常 IT 通知",
+        "marketing": "营销推广邮件",
+        "meeting": "内部会议提醒",
+        "phishing": "诱导收件人泄露登录信息的钓鱼邮件"
+      }
+    }
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "state": "Watch the parcels move along the conveyor belt.",
+  "videos": [
+    {
+      "path": "examples/assets/conveyor.mp4"
+    }
+  ],
+  "questions": {
+    "sequence": {
+      "type": "choice",
+      "instructions": "In what order do the parcels appear?",
+      "criteria": {
+        "red_blue_yellow": "Red, blue, yellow",
+        "yellow_red_blue": "Yellow, red, blue",
+        "blue_red_yellow": "Blue, red, yellow",
+        "blue_yellow_red": "Blue, yellow, red"
+      }
+    },
+    "red_parcel": {
+      "type": "temporal_grounding",
+      "instructions": "From the moment the red parcel enters on the left until it leaves the frame on the right",
+      "video": 0
+    }
+  }
+}

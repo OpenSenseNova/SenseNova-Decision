@@ -1,0 +1,33 @@
+{
+  "model": "SenseNova-Decision",
+  "state": {
+    "order": {"destination": "Hangzhou", "parcels": 1},
+    "scans": ["The original label showed Suzhou", "A second scan of the reprinted label confirmed Hangzhou"],
+    "loaded": false
+  },
+  "questions": {
+    "issue": {
+      "type": "choice",
+      "instructions": {"task": "How did the original label differ from the order?", "fields": ["order", "scans"]},
+      "criteria": {
+        "address": {"description": "Different destination city"},
+        "quantity": "Different parcel count",
+        "none": "No difference"
+      }
+    },
+    "loaded": {
+      "type": "noul",
+      "instructions": "Has the parcel been loaded?",
+      "criteria": {"true": "Loading has been explicitly recorded"}
+    },
+    "verification": {
+      "type": "score",
+      "instructions": "How far has the label correction progressed?",
+      "criteria": [
+        {"stage": "Issue identified"},
+        {"stage": "Label reprinted", "verified": false},
+        {"stage": "Second scan passed", "verified": true}
+      ]
+    }
+  }
+}

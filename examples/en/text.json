@@ -1,0 +1,27 @@
+{
+  "state": "The order listed Hangzhou, but the shipping label said Suzhou. A worker checked the order and printed a new label. A second scan confirmed Hangzhou and a readable barcode. There is no record of loading the parcel.",
+  "questions": {
+    "issue": {
+      "type": "choice",
+      "instructions": "What was wrong at the first sorting check?",
+      "criteria": {
+        "barcode": "The barcode was unreadable",
+        "address": "The city on the label differed from the order",
+        "damage": "The parcel was damaged"
+      }
+    },
+    "loaded": {
+      "type": "noul",
+      "instructions": "The record confirms that the parcel was loaded."
+    },
+    "verification": {
+      "type": "score",
+      "instructions": "How far did the team get in correcting the destination?",
+      "criteria": [
+        "Identified the mismatch",
+        "Printed a new label but did not check it",
+        "Scanned the new label and confirmed the city matches the order"
+      ]
+    }
+  }
+}

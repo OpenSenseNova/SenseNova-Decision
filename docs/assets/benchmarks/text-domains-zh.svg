@@ -1,0 +1,168 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1240" height="435" viewBox="0 0 1240 435" role="img" aria-labelledby="title desc">
+  <title id="title">Decision Index 0.4.1 · 文本公开评测集分项得分</title>
+  <desc id="desc">四个模型在工具与自动化、语言理解、检索与分类、知识与推理四个领域的得分。</desc>
+  <defs>
+    <linearGradient id="iris" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#5F36D4"/><stop offset="1" stop-color="#AD97EB"/></linearGradient>
+    <linearGradient id="peer" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#8399B3"/><stop offset="1" stop-color="#C4D0DE"/></linearGradient>
+  <!--
+  Vector marks: @lobehub/icons-static-svg 1.107.0 (https://icons.lobehub.com/),
+  https://typesafe.ai/.
+  MIT License
+
+  Copyright (c) 2023 LobeHub
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+  -->
+    <g id="sensenova"><path d="M23 8.333h-7.333v7.334H23V8.333z" fill="#06FDB7"/><path d="M1 1v14.667h7.333V8.333h7.334V1H1z" fill="#5B2AD8"/><path d="M14.038 4.333h.17l1.459 1.456v.17l-1.63-1.626zM13.224 4.333h.17l2.273 2.268v.17l-2.443-2.438zM12.41 4.333h.17l3.087 3.08v.17l-3.257-3.25zM11.596 4.333h.17l3.9 3.892v.108h-.06l-4.01-4zM10.782 4.333h.17l4.01 4h-.17l-4.01-4zM9.968 4.333h.17l4.009 4h-.17l-4.01-4zM9.154 4.333h.17l4.009 4h-.17l-4.01-4zM8.34 4.333h.17l4.01 4h-.17l-4.01-4zM7.521 4.333h.17l4.01 4h-.17l-4.01-4zM6.707 4.333h.17l4.01 4h-.17l-4.01-4zM5.892 4.333h.17l4.009 4h-.17l-4.01-4zM5.077 4.333h.17l4.01 4h-.17l-4.01-4zM4.333 4.403v-.07h.1l4.01 4h-.11v.06l-4-3.99zM4.333 5.215v-.17l4 3.991v.17l-4-3.99zM4.333 6.027v-.17l4 3.991v.17l-4-3.99zM4.333 6.84v-.17l4 3.99v.17l-4-3.99zM4.333 7.652v-.17l4 3.99v.17l-4-3.99zM4.333 8.464v-.17l4 3.99v.17l-4-3.99zM4.333 9.276v-.17l4 3.991v.17l-4-3.991zM4.333 10.088v-.17l4 3.991v.17l-4-3.991zM4.333 10.9v-.17l4 3.991v.17l-4-3.991zM4.333 11.712v-.17l4 3.991v.134h-.036l-3.964-3.955zM4.333 12.526v-.17l3.318 3.31h-.17l-3.148-3.14zM4.333 13.34v-.169l2.502 2.496h-.17L4.333 13.34zM4.333 14.152v-.169l1.688 1.684h-.17l-1.518-1.514zM4.333 14.965v-.17l.874.872h-.17l-.704-.702zM15.667 5.146l-.815-.813h.17l.645.644v.169z" fill="#06FDB7"/><path d="M23 15.667h-7.333V23H23v-7.333z" fill="#5B2AD8"/><path d="M15.667 15.667H8.333V23h7.334v-7.333z" fill="#06FDB7"/></g>
+    <g id="typesafe"><circle cx="12" cy="12" r="12" fill="#E551BA"/><path fill-rule="evenodd" transform="translate(5.817 3) scale(.75)" fill="#171717" d="M12.756 2.928 L12.756 7.067 L16.486 9.487 L16.487 18.652 L8.244 24 L3.732 21.073 L3.732 16.82 L0 14.399 L0 5.35 L0.355 5.118 L8.244 0 ZM5.94 20.65 L8.242 22.144 L14.275 18.227 L11.975 16.735 ZM9.022 10.332 L9.022 14.4 L5.29 16.822 L5.29 19.216 L11.197 15.383 L11.197 8.921 ZM12.756 15.384 L14.928 16.794 L14.928 10.332 L12.756 8.922 ZM2.21 13.976 L4.511 15.47 L6.812 13.976 L4.512 12.485 ZM1.559 6.193 L1.559 12.544 L3.731 11.134 L3.731 7.066 L7.464 4.643 L7.464 2.36 L1.56 6.193 ZM5.291 11.132 L7.463 12.542 L7.463 10.332 L5.292 8.921 L5.292 11.132 ZM5.94 7.487 L8.244 8.981 L10.544 7.488 L8.244 5.994 ZM9.024 4.643 L11.196 6.054 L11.196 3.774 L9.024 2.359 Z"/></g>
+    <linearGradient gradientUnits="userSpaceOnUse" id="gemini-0" x1="7" x2="11" y1="15.5" y2="12"><stop stop-color="#08B962"/><stop offset="1" stop-color="#08B962" stop-opacity="0"/></linearGradient><linearGradient gradientUnits="userSpaceOnUse" id="gemini-1" x1="8" x2="11.5" y1="5.5" y2="11"><stop stop-color="#F94543"/><stop offset="1" stop-color="#F94543" stop-opacity="0"/></linearGradient><linearGradient gradientUnits="userSpaceOnUse" id="gemini-2" x1="3.5" x2="17.5" y1="13.5" y2="12"><stop stop-color="#FABC12"/><stop offset=".46" stop-color="#FABC12" stop-opacity="0"/></linearGradient>
+    <g id="gemini"><path d="M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z" fill="#3186FF"/><path d="M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z" fill="url(#gemini-0)"/><path d="M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z" fill="url(#gemini-1)"/><path d="M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z" fill="url(#gemini-2)"/></g>
+    <g id="openai"><g fill="#111" fill-rule="evenodd"><path d="M9.205 8.658v-2.26c0-.19.072-.333.238-.428l4.543-2.616c.619-.357 1.356-.523 2.117-.523 2.854 0 4.662 2.212 4.662 4.566 0 .167 0 .357-.024.547l-4.71-2.759a.797.797 0 00-.856 0l-5.97 3.473zm10.609 8.8V12.06c0-.333-.143-.57-.429-.737l-5.97-3.473 1.95-1.118a.433.433 0 01.476 0l4.543 2.617c1.309.76 2.189 2.378 2.189 3.948 0 1.808-1.07 3.473-2.76 4.163zM7.802 12.703l-1.95-1.142c-.167-.095-.239-.238-.239-.428V5.899c0-2.545 1.95-4.472 4.591-4.472 1 0 1.927.333 2.712.928L8.23 5.067c-.285.166-.428.404-.428.737v6.898zM12 15.128l-2.795-1.57v-3.33L12 8.658l2.795 1.57v3.33L12 15.128zm1.796 7.23c-1 0-1.927-.332-2.712-.927l4.686-2.712c.285-.166.428-.404.428-.737v-6.898l1.974 1.142c.167.095.238.238.238.428v5.233c0 2.545-1.974 4.472-4.614 4.472zm-5.637-5.303l-4.544-2.617c-1.308-.761-2.188-2.378-2.188-3.948A4.482 4.482 0 014.21 6.327v5.423c0 .333.143.571.428.738l5.947 3.449-1.95 1.118a.432.432 0 01-.476 0zm-.262 3.9c-2.688 0-4.662-2.021-4.662-4.519 0-.19.024-.38.047-.57l4.686 2.71c.286.167.571.167.856 0l5.97-3.448v2.26c0 .19-.07.333-.237.428l-4.543 2.616c-.619.357-1.356.523-2.117.523zm5.899 2.83a5.947 5.947 0 005.827-4.756C22.287 18.339 24 15.84 24 13.296c0-1.665-.713-3.282-1.998-4.448.119-.5.19-.999.19-1.498 0-3.401-2.759-5.947-5.946-5.947-.642 0-1.26.095-1.88.31A5.962 5.962 0 0010.205 0a5.947 5.947 0 00-5.827 4.757C1.713 5.447 0 7.945 0 10.49c0 1.666.713 3.283 1.998 4.448-.119.5-.19 1-.19 1.499 0 3.401 2.759 5.946 5.946 5.946.642 0 1.26-.095 1.88-.309a5.96 5.96 0 004.162 1.713z"/></g></g>
+  </defs>
+  <rect width="1240" height="435" fill="#fff"/>
+  <g font-family="Helvetica Neue, Arial, Liberation Sans, PingFang SC, Microsoft YaHei, sans-serif" text-anchor="middle" fill="#171C2C" style="font-variant-numeric:tabular-nums">
+    <use xlink:href="#sensenova" transform="translate(59.5 18.5) scale(1.125)"/>
+    <text x="96" y="39" font-size="18.5" textLength="214" lengthAdjust="spacingAndGlyphs" font-weight="600" fill="#572CC8" text-anchor="start">SenseNova Decision 4B</text>
+    <use xlink:href="#typesafe" transform="translate(372.5 18.5) scale(1.125)"/>
+    <text x="409" y="39" font-size="18.5" textLength="157" lengthAdjust="spacingAndGlyphs" font-weight="600" text-anchor="start">TypeSafe Jev 1.14</text>
+    <use xlink:href="#gemini" transform="translate(631.5 18.5) scale(1.125)"/>
+    <text x="668" y="39" font-size="18.5" textLength="228" lengthAdjust="spacingAndGlyphs" font-weight="600" text-anchor="start">Google Gemini Decision 1</text>
+    <use xlink:href="#openai" transform="translate(964.5 18.5) scale(1.125)"/>
+    <text x="1001" y="39" font-size="18.5" textLength="172" lengthAdjust="spacingAndGlyphs" font-weight="600" text-anchor="start">OpenAI GPT-6 Luna</text>
+    <path d="M61.5 72V328M93.5 72V328M125.5 72V328M157.5 72V328M189.5 72V328M221.5 72V328M253.5 72V328M285.5 72V328M317.5 72V328M349.5 72V328M381.5 72V328M413.5 72V328M445.5 72V328M477.5 72V328M509.5 72V328M541.5 72V328M573.5 72V328M605.5 72V328M637.5 72V328M669.5 72V328M701.5 72V328M733.5 72V328M765.5 72V328M797.5 72V328M829.5 72V328M861.5 72V328M893.5 72V328M925.5 72V328M957.5 72V328M989.5 72V328M1021.5 72V328M1053.5 72V328M1085.5 72V328M1117.5 72V328M1149.5 72V328M1181.5 72V328M1213.5 72V328" stroke="#F5F7FA"/>
+    <path d="M45 104H1230" stroke="#F5F7FA"/>
+    <path d="M45 168H1230" stroke="#F5F7FA"/>
+    <path d="M45 232H1230" stroke="#F5F7FA"/>
+    <path d="M45 296H1230" stroke="#F5F7FA"/>
+    <path d="M45 328H1230" stroke="#D6DDE8"/>
+    <text x="33" y="333.5" font-size="16" font-weight="450" fill="#65758B" text-anchor="end">0</text>
+    <path d="M45 264H1230" stroke="#EBEFF5"/>
+    <text x="33" y="269.5" font-size="16" font-weight="450" fill="#65758B" text-anchor="end">25</text>
+    <path d="M45 200H1230" stroke="#EBEFF5"/>
+    <text x="33" y="205.5" font-size="16" font-weight="450" fill="#65758B" text-anchor="end">50</text>
+    <path d="M45 136H1230" stroke="#EBEFF5"/>
+    <text x="33" y="141.5" font-size="16" font-weight="450" fill="#65758B" text-anchor="end">75</text>
+    <path d="M45 72H1230" stroke="#EBEFF5"/>
+    <text x="33" y="77.5" font-size="16" font-weight="450" fill="#65758B" text-anchor="end">100</text>
+    <g><title>SenseNova Decision 4B · Tools &amp; Automation · 90.15</title>
+      <path d="M72.625 328V105.536a8.32 8.32 0 0 1 8.32 -8.32h35.36a8.32 8.32 0 0 1 8.32 8.32V328Z" fill="url(#iris)"/>
+      <rect x="70.875" y="69.496" width="55.5" height="21" fill="#fff"/>
+      <text x="98.625" y="86.216" font-size="19" textLength="47.5" lengthAdjust="spacingAndGlyphs" font-weight="700" fill="#572CC8">90.15</text>
+    </g>
+    <use xlink:href="#sensenova" transform="translate(85.625 340) scale(1.083333)"/>
+    <g><title>TypeSafe Jev 1.14 · Tools &amp; Automation · 73.75</title>
+      <path d="M135.625 328V147.52a8.32 8.32 0 0 1 8.32 -8.32h35.36a8.32 8.32 0 0 1 8.32 8.32V328Z" fill="url(#peer)"/>
+      <rect x="133.875" y="111.48" width="55.5" height="21" fill="#fff"/>
+      <text x="161.625" y="128.2" font-size="19" textLength="47.5" lengthAdjust="spacingAndGlyphs" font-weight="600">73.75</text>
+    </g>
+    <use xlink:href="#typesafe" transform="translate(148.625 340) scale(1.083333)"/>
+    <g><title>Google Gemini Decision 1 · Tools &amp; Automation · 75.87</title>
+      <path d="M198.625 328V142.093a8.32 8.32 0 0 1 8.32 -8.32h35.36a8.32 8.32 0 0 1 8.32 8.32V328Z" fill="url(#peer)"/>
+      <rect x="196.875" y="106.053" width="55.5" height="21" fill="#fff"/>
+      <text x="224.625" y="122.773" font-size="19" textLength="47.5" lengthAdjust="spacingAndGlyphs" font-weight="600">75.87</text>
+    </g>
+    <use xlink:href="#gemini" transform="translate(211.625 340) scale(1.083333)"/>
+    <g><title>OpenAI GPT-6 Luna · Tools &amp; Automation · 68.06</title>
+      <path d="M261.625 328V162.086a8.32 8.32 0 0 1 8.32 -8.32h35.36a8.32 8.32 0 0 1 8.32 8.32V328Z" fill="url(#peer)"/>
+      <rect x="259.875" y="126.046" width="55.5" height="21" fill="#fff"/>
+      <text x="287.625" y="142.766" font-size="19" textLength="47.5" lengthAdjust="spacingAndGlyphs" font-weight="600">68.06</text>
+    </g>
+    <use xlink:href="#openai" transform="translate(274.625 340) scale(1.083333)"/>
+    <text x="193.125" y="394" font-size="20" font-weight="600">工具与自动化</text>
+    <text x="193.125" y="418" font-size="16" font-weight="400" fill="#58667A">5 项基准</text>
+    <g><title>SenseNova Decision 4B · Language Understanding · 77.60</title>
+      <path d="M368.875 328V137.664a8.32 8.32 0 0 1 8.32 -8.32h35.36a8.32 8.32 0 0 1 8.32 8.32V328Z" fill="url(#iris)"/>
+      <rect x="367.125" y="101.624" width="55.5" height="21" fill="#fff"/>
+      <text x="394.875" y="118.344" font-size="19" textLength="47.5" lengthAdjust="spacingAndGlyphs" font-weight="700" fill="#572CC8">77.60</text>
+    </g>
+    <use xlink:href="#sensenova" transform="translate(381.875 340) scale(1.083333)"/>
+    <g><title>TypeSafe Jev 1.14 · Language Understanding · 62.35</title>
+      <path d="M431.875 328V176.704a8.32 8.32 0 0 1 8.32 -8.32h35.36a8.32 8.32 0 0 1 8.32 8.32V328Z" fill="url(#peer)"/>
+      <rect x="430.125" y="140.664" width="55.5" height="21" fill="#fff"/>
+      <text x="457.875" y="157.384" font-size="19" textLength="47.5" lengthAdjust="spacingAndGlyphs" font-weight="600">62.35</text>
+    </g>
+    <use xlink:href="#typesafe" transform="translate(444.875 340) scale(1.083333)"/>
+    <g><title>Google Gemini Decision 1 · Language Understanding · 63.50</title>
+      <path d="M494.875 328V173.76a8.32 8.32 0 0 1 8.32 -8.32h35.36a8.32 8.32 0 0 1 8.32 8.32V328Z" fill="url(#peer)"/>
+      <rect x="493.125" y="137.72" width="55.5" height="21" fill="#fff"/>
+      <text x="520.875" y="154.44" font-size="19" textLength="47.5" lengthAdjust="spacingAndGlyphs" font-weight="600">63.50</text>
+    </g>
+    <use xlink:href="#gemini" transform="translate(507.875 340) scale(1.083333)"/>
+    <g><title>OpenAI GPT-6 Luna · Language Understanding · 50.95</title>
+      <path d="M557.875 328V205.888a8.32 8.32 0 0 1 8.32 -8.32h35.36a8.32 8.32 0 0 1 8.32 8.32V328Z" fill="url(#peer)"/>
+      <rect x="556.125" y="169.848" width="55.5" height="21" fill="#fff"/>
+      <text x="583.875" y="186.568" font-size="19" textLength="47.5" lengthAdjust="spacingAndGlyphs" font-weight="600">50.95</text>
+    </g>
+    <use xlink:href="#openai" transform="translate(570.875 340) scale(1.083333)"/>
+    <text x="489.375" y="394" font-size="20" font-weight="600">语言理解</text>
+    <text x="489.375" y="418" font-size="16" font-weight="400" fill="#58667A">9 项基准</text>
+    <g><title>SenseNova Decision 4B · Retrieval &amp; Classification · 77.28</title>
+      <path d="M665.125 328V138.483a8.32 8.32 0 0 1 8.32 -8.32h35.36a8.32 8.32 0 0 1 8.32 8.32V328Z" fill="url(#iris)"/>
+      <rect x="663.375" y="102.443" width="55.5" height="21" fill="#fff"/>
+      <text x="691.125" y="119.163" font-size="19" textLength="47.5" lengthAdjust="spacingAndGlyphs" font-weight="700" fill="#572CC8">77.28</text>
+    </g>
+    <use xlink:href="#sensenova" transform="translate(678.125 340) scale(1.083333)"/>
+    <g><title>TypeSafe Jev 1.14 · Retrieval &amp; Classification · 63.86</title>
+      <path d="M728.125 328V172.838a8.32 8.32 0 0 1 8.32 -8.32h35.36a8.32 8.32 0 0 1 8.32 8.32V328Z" fill="url(#peer)"/>
+      <rect x="726.375" y="136.798" width="55.5" height="21" fill="#fff"/>
+      <text x="754.125" y="153.518" font-size="19" textLength="47.5" lengthAdjust="spacingAndGlyphs" font-weight="600">63.86</text>
+    </g>
+    <use xlink:href="#typesafe" transform="translate(741.125 340) scale(1.083333)"/>
+    <g><title>Google Gemini Decision 1 · Retrieval &amp; Classification · 65.93</title>
+      <path d="M791.125 328V167.539a8.32 8.32 0 0 1 8.32 -8.32h35.36a8.32 8.32 0 0 1 8.32 8.32V328Z" fill="url(#peer)"/>
+      <rect x="789.375" y="131.499" width="55.5" height="21" fill="#fff"/>
+      <text x="817.125" y="148.219" font-size="19" textLength="47.5" lengthAdjust="spacingAndGlyphs" font-weight="600">65.93</text>
+    </g>
+    <use xlink:href="#gemini" transform="translate(804.125 340) scale(1.083333)"/>
+    <g><title>OpenAI GPT-6 Luna · Retrieval &amp; Classification · 49.37</title>
+      <path d="M854.125 328V209.933a8.32 8.32 0 0 1 8.32 -8.32h35.36a8.32 8.32 0 0 1 8.32 8.32V328Z" fill="url(#peer)"/>
+      <rect x="852.375" y="173.893" width="55.5" height="21" fill="#fff"/>
+      <text x="880.125" y="190.613" font-size="19" textLength="47.5" lengthAdjust="spacingAndGlyphs" font-weight="600">49.37</text>
+    </g>
+    <use xlink:href="#openai" transform="translate(867.125 340) scale(1.083333)"/>
+    <text x="785.625" y="394" font-size="20" font-weight="600">检索与分类</text>
+    <text x="785.625" y="418" font-size="16" font-weight="400" fill="#58667A">6 项基准</text>
+    <g><title>SenseNova Decision 4B · Knowledge &amp; Reasoning · 65.30</title>
+      <path d="M961.375 328V169.152a8.32 8.32 0 0 1 8.32 -8.32h35.36a8.32 8.32 0 0 1 8.32 8.32V328Z" fill="url(#iris)"/>
+      <rect x="959.625" y="133.112" width="55.5" height="21" fill="#fff"/>
+      <text x="987.375" y="149.832" font-size="19" textLength="47.5" lengthAdjust="spacingAndGlyphs" font-weight="700" fill="#572CC8">65.30</text>
+    </g>
+    <use xlink:href="#sensenova" transform="translate(974.375 340) scale(1.083333)"/>
+    <g><title>TypeSafe Jev 1.14 · Knowledge &amp; Reasoning · 57.38</title>
+      <path d="M1024.375 328V189.427a8.32 8.32 0 0 1 8.32 -8.32h35.36a8.32 8.32 0 0 1 8.32 8.32V328Z" fill="url(#peer)"/>
+      <rect x="1022.625" y="153.387" width="55.5" height="21" fill="#fff"/>
+      <text x="1050.375" y="170.107" font-size="19" textLength="47.5" lengthAdjust="spacingAndGlyphs" font-weight="600">57.38</text>
+    </g>
+    <use xlink:href="#typesafe" transform="translate(1037.375 340) scale(1.083333)"/>
+    <g><title>Google Gemini Decision 1 · Knowledge &amp; Reasoning · 51.47</title>
+      <path d="M1087.375 328V204.557a8.32 8.32 0 0 1 8.32 -8.32h35.36a8.32 8.32 0 0 1 8.32 8.32V328Z" fill="url(#peer)"/>
+      <rect x="1085.625" y="168.517" width="55.5" height="21" fill="#fff"/>
+      <text x="1113.375" y="185.237" font-size="19" textLength="47.5" lengthAdjust="spacingAndGlyphs" font-weight="600">51.47</text>
+    </g>
+    <use xlink:href="#gemini" transform="translate(1100.375 340) scale(1.083333)"/>
+    <g><title>OpenAI GPT-6 Luna · Knowledge &amp; Reasoning · 31.34</title>
+      <path d="M1150.375 328V256.09a8.32 8.32 0 0 1 8.32 -8.32h35.36a8.32 8.32 0 0 1 8.32 8.32V328Z" fill="url(#peer)"/>
+      <rect x="1148.625" y="220.05" width="55.5" height="21" fill="#fff"/>
+      <text x="1176.375" y="236.77" font-size="19" textLength="47.5" lengthAdjust="spacingAndGlyphs" font-weight="600">31.34</text>
+    </g>
+    <use xlink:href="#openai" transform="translate(1163.375 340) scale(1.083333)"/>
+    <text x="1081.875" y="394" font-size="20" font-weight="600">知识与推理</text>
+    <text x="1081.875" y="418" font-size="16" font-weight="400" fill="#58667A">11 项基准</text>
+  </g>
+</svg>

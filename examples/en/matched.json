@@ -1,0 +1,14 @@
+{
+  "state": "The parcel is intact and the barcode is readable. The destination on the order is Hangzhou. The shipping label says Hangzhou.",
+  "questions": {
+    "route": {
+      "type": "choice",
+      "instructions": "Repack a damaged parcel. For an intact parcel, send it for manual review if the cities on the label and order differ. Otherwise, sort it as usual. What should happen to this parcel?",
+      "criteria": {
+        "sort": "Sort as usual",
+        "review": "Send for manual review",
+        "repack": "Repack the parcel"
+      }
+    }
+  }
+}

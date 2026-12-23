@@ -1,0 +1,17 @@
+{
+  "state": "我现在人在上海，刚收到一笔美国商户 1,280 美元的刷卡通知。这笔钱不是我花的，请马上冻结这张信用卡并帮我核查交易。",
+  "questions": {
+    "intent": {
+      "type": "choice",
+      "instructions": "根据客户当前最紧急的诉求，选择应优先转接的业务。",
+      "criteria": {
+        "installments": "账单分期办理",
+        "freeze_card": "信用卡疑似盗刷，紧急冻结",
+        "credit_limit": "申请提升额度",
+        "exchange_rate": "外汇牌价查询",
+        "loan": "消费贷款咨询",
+        "other": "其他业务"
+      }
+    }
+  }
+}

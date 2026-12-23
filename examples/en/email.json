@@ -1,0 +1,15 @@
+{
+  "state": "An email claiming to be from IT security says my account will be locked in two hours. It asks me to follow an external link and enter my employee ID, current password and SMS verification code.",
+  "questions": {
+    "category": {
+      "type": "choice",
+      "instructions": "What type of email is this?",
+      "criteria": {
+        "it_notice": "Routine IT notice",
+        "marketing": "Marketing email",
+        "meeting": "Meeting reminder",
+        "phishing": "Phishing attempt to steal login details"
+      }
+    }
+  }
+}

@@ -1,0 +1,19 @@
+[project]
+license = "Apache-2.0"
+name = "sensenova-decision"
+version = "0.1.0"
+description = "Local Safetensors inference for SenseNova-Decision-4B"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "av>=18,<20",
+    "huggingface-hub>=1.23,<2",
+    "numpy>=1.26",
+    "pillow>=10.1",
+    "safetensors>=0.5",
+    "torch>=2.6,<3",
+    "torchvision>=0.21,<1",
+    "transformers==5.13.1",
+]
+
+[tool.uv]
+package = false
