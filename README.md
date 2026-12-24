@@ -24,7 +24,7 @@
 
 ## News
 
-- 🚀 **Available December 24, 2026** — [SenseNova-Decision-4B-GGUF-Q8](https://huggingface.co/sensenova/SenseNova-Decision-4B-GGUF-Q8) is expected to use just over **6 GB of VRAM** and run locally on consumer GPUs such as the **NVIDIA GeForce RTX 3060 8GB**. [Q4](https://huggingface.co/sensenova/SenseNova-Decision-4B-GGUF-Q4) coming soon.
+- 🚀 **2026-12-24** — [SenseNova-Decision-4B-GGUF-Q8](https://huggingface.co/sensenova/SenseNova-Decision-4B-GGUF-Q8) and [SenseNova-Decision-4B-GGUF-Q4](https://huggingface.co/sensenova/SenseNova-Decision-4B-GGUF-Q4) are now available.
 - **2026-12-22** — 🎉 We release [SenseNova-Decision-4B](#model-weights) with [Decision Index scores](#evaluation) of **79.02** on Vision Public (**#1** among 4B-scale models) and **75.80** on Text Public.
 
 ## Model weights
@@ -35,6 +35,15 @@
 | C++ inference | [GGUF](https://huggingface.co/sensenova/SenseNova-Decision-4B-GGUF) | NVIDIA CUDA on Linux or Windows, or Metal on Apple silicon. [Build tools](docs/en/build.md#system-requirements) required. |
 
 Both formats work with the Gradio demo and the HTTP API. Each weight file is about 9.1 GB.
+
+### Quantized GGUF downloads
+
+| Version | Download | File size | Setup |
+| --- | --- | ---: | --- |
+| Q8 | [SenseNova-Decision-4B-Q8_0.gguf](https://huggingface.co/sensenova/SenseNova-Decision-4B-GGUF-Q8/resolve/main/SenseNova-Decision-4B-Q8_0.gguf) | 4.502 GB | [Quick start](https://huggingface.co/sensenova/SenseNova-Decision-4B-GGUF-Q8#quick-start) |
+| Q4 | [SenseNova-Decision-4B-Q4_K_M.gguf](https://huggingface.co/sensenova/SenseNova-Decision-4B-GGUF-Q4/resolve/main/SenseNova-Decision-4B-Q4_K_M.gguf) | 2.763 GB | [Quick start](https://huggingface.co/sensenova/SenseNova-Decision-4B-GGUF-Q4#quick-start) |
+
+Download either model and the [shared F16 vision projector](https://huggingface.co/sensenova/SenseNova-Decision-4B-GGUF-Q8/resolve/main/mmproj-SenseNova-Decision-4B-F16.gguf) (0.672 GB). Pass both file paths to the CLI, even for text-only requests.
 
 ## Quick start
 

@@ -24,7 +24,7 @@
 
 ## 最新动态
 
-- 🚀 **2026-12-24** — [SenseNova-Decision-4B-GGUF-Q8](https://huggingface.co/sensenova/SenseNova-Decision-4B-GGUF-Q8) 即将发布。Q8 推理时的显存占用预计略高于 **6 GB**，可在 **NVIDIA GeForce RTX 3060 8GB** 等消费级显卡上本地运行。[Q4](https://huggingface.co/sensenova/SenseNova-Decision-4B-GGUF-Q4) 版本即将推出。
+- 🚀 **2026-12-24** — [SenseNova-Decision-4B-GGUF-Q8](https://huggingface.co/sensenova/SenseNova-Decision-4B-GGUF-Q8/blob/main/README_CN.md) 和 [SenseNova-Decision-4B-GGUF-Q4](https://huggingface.co/sensenova/SenseNova-Decision-4B-GGUF-Q4/blob/main/README_CN.md) 已发布。
 - **2026-12-22** — 🎉 正式发布 [SenseNova-Decision-4B](#模型权重)。在 [Decision Index 评测](#模型评测)中，Vision Public 得分 **79.02**（4B 级模型中**第一**），Text Public 得分 **75.80**。
 
 ## 模型权重
@@ -35,6 +35,15 @@
 | C++ 推理 | [GGUF](https://huggingface.co/sensenova/SenseNova-Decision-4B-GGUF) | Linux 或 Windows 需 NVIDIA CUDA，Apple 芯片使用 Metal。需安装[构建工具](docs/build.md#运行环境) |
 
 两种格式均支持 Gradio 演示和 HTTP API。每份权重约 9.1 GB。
+
+### GGUF 量化权重下载
+
+| 版本 | 权重下载 | 文件大小 | 运行指南 |
+| --- | --- | ---: | --- |
+| Q8 | [SenseNova-Decision-4B-Q8_0.gguf](https://huggingface.co/sensenova/SenseNova-Decision-4B-GGUF-Q8/resolve/main/SenseNova-Decision-4B-Q8_0.gguf) | 4.502 GB | [快速开始](https://huggingface.co/sensenova/SenseNova-Decision-4B-GGUF-Q8/blob/main/README_CN.md#快速开始) |
+| Q4 | [SenseNova-Decision-4B-Q4_K_M.gguf](https://huggingface.co/sensenova/SenseNova-Decision-4B-GGUF-Q4/resolve/main/SenseNova-Decision-4B-Q4_K_M.gguf) | 2.763 GB | [快速开始](https://huggingface.co/sensenova/SenseNova-Decision-4B-GGUF-Q4/blob/main/README_CN.md#快速开始) |
+
+下载任一版本的权重和[共用的 F16 视觉投影文件](https://huggingface.co/sensenova/SenseNova-Decision-4B-GGUF-Q8/resolve/main/mmproj-SenseNova-Decision-4B-F16.gguf)（0.672 GB）。即使只处理文本，命令行推理时也需同时指定这两个文件的路径。
 
 ## 快速开始
 
