@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import math
 import re
 from io import BytesIO
@@ -13,20 +14,30 @@ import numpy as np
 import torch
 from PIL import Image
 
+from . import InputValidationError
+
 
 def _source(value, kind):
     if isinstance(value, dict):
         keys = value.keys() & {"path", "data", "url", "frames"}
         if len(keys) != 1:
-            raise ValueError(f"Specify exactly one {kind} source")
+            raise InputValidationError(f"Specify exactly one {kind} source")
         value = value[keys.pop()]
     if isinstance(value, str) and value.startswith(f"data:{kind}/"):
         header, comma, body = value.partition(",")
         if not comma or not header.endswith(";base64") or not body:
-            raise ValueError(f"Expected a base64 {kind} Data URL")
-        return BytesIO(base64.b64decode(body, validate=True))
-    if not isinstance(value, (str, Path)) or re.match(r"^(?:[a-zA-Z][\w+.-]+:|//|\\\\)", str(value)):
-        raise ValueError(f"Expected a local {kind} file or Data URL")
+            raise InputValidationError(f"Expected a base64 {kind} Data URL")
+        try:
+            raw = base64.b64decode(body, validate=True)
+        except (ValueError, binascii.Error) as exc:
+            raise InputValidationError(f"Invalid base64 {kind} Data URL") from exc
+        return BytesIO(raw)
+    if (
+        not isinstance(value, (str, Path))
+        or "\x00" in str(value)
+        or re.match(r"^(?:[a-zA-Z][\w+.-]+:|//|\\\\)", str(value))
+    ):
+        raise InputValidationError(f"Expected a local {kind} file or Data URL")
     path = Path(value).expanduser()
     if not path.is_file():
         raise FileNotFoundError(f"No such {kind} file: {path}")
@@ -35,7 +46,7 @@ def _source(value, kind):
 
 def _check_size(width, height):
     if min(width, height) < 1 or max(width, height) > 200 * min(width, height):
-        raise ValueError(f"Unsupported media dimensions {width}x{height}")
+        raise InputValidationError(f"Unsupported media dimensions {width}x{height}")
 
 
 def _image(value, *, video_frame=False):
@@ -51,8 +62,14 @@ def _image(value, *, video_frame=False):
 
     if isinstance(value, Image.Image):
         return rgb(value)
-    with _source(value, "image") as file, Image.open(file) as image:
-        return rgb(image)
+    with _source(value, "image") as file:
+        try:
+            with Image.open(file) as image:
+                return rgb(image)
+        except InputValidationError:
+            raise
+        except (OSError, SyntaxError, ValueError, Image.DecompressionBombError, EOFError) as exc:
+            raise InputValidationError("Invalid or damaged image data") from exc
 
 
 def _image_size(size, stride, minimum, maximum):
@@ -82,7 +99,9 @@ def prepare_images(processor, sources, settings, head, token_limit):
         target = _image_size(image.size, stride, minimum, maximum)
         tokens += math.prod(target) // stride**2
         if tokens > token_limit:
-            raise ValueError(f"Images alone exceed the limit of {token_limit} tokens. Reduce image size or count.")
+            raise InputValidationError(
+                f"Images alone exceed the limit of {token_limit} tokens. Reduce image size or count."
+            )
         images.append(image.resize(target, Image.Resampling.BICUBIC))
     batch = processor(images=images, do_resize=False, return_tensors="pt")
     return {key: batch[key] for key in ("pixel_values", "image_grid_thw")}
@@ -104,7 +123,7 @@ def _frame_size(w, h, budget, factor):
 
 def _duration(value, config):
     if type(value) not in (float, int) or not 0 < value <= config["video_max_duration_seconds"]:
-        raise ValueError("Missing or invalid full video duration in seconds")
+        raise InputValidationError("Missing or invalid full video duration in seconds")
     return float(value)
 
 
@@ -134,7 +153,7 @@ def _sample(times, duration, config, *, tokens_per_patch=None, patch=2, count_to
         or any(type(t) not in (float, int) or not 0 <= t <= duration for t in times)
         or any(t >= u for t, u in pairwise(times))
     ):
-        raise ValueError("Frame timestamps must increase strictly within the full video duration")
+        raise InputValidationError("Frame timestamps must increase strictly within the full video duration")
     maximum = config["video_max_frames"]
     if config.get("video_frame_policy") == "duration_tiers":
         frames, seconds = config["video_base_frames"], config["video_base_duration_seconds"]
@@ -158,7 +177,7 @@ def _sample(times, duration, config, *, tokens_per_patch=None, patch=2, count_to
         if ratio >= 1:
             return chosen
         if maximum <= floor:
-            raise ValueError(f"Video and question exceed the token budget even at {floor} frames")
+            raise InputValidationError(f"Video and question exceed the token budget even at {floor} frames")
         # Reduce whole temporal patches with 1% headroom, preserving the full time span.
         target = int(maximum * ratio * 0.99) // patch * patch
         maximum = max(floor, min(maximum - patch, target))
@@ -224,6 +243,18 @@ def _rgb_frames(frames, size):
         yield sink.pull().to_image()
 
 
+def _av_decode_errors(av_module):
+    errors = []
+    for candidate in (
+        getattr(av_module, "AVError", None),
+        getattr(av_module, "FFmpegError", None),
+        getattr(getattr(av_module, "error", None), "FFmpegError", None),
+    ):
+        if isinstance(candidate, type) and issubclass(candidate, BaseException) and candidate not in errors:
+            errors.append(candidate)
+    return tuple(errors)
+
+
 def _read_frames(source, config, factor, *, patch=2, count_tokens=None):
     def sample(times, duration, size):
         count = (size[0] // factor) * (size[1] // factor)
@@ -232,10 +263,10 @@ def _read_frames(source, config, factor, *, patch=2, count_tokens=None):
         )
 
     if isinstance(source, dict) and source.keys() & {"start", "end", "start_time", "end_time", "crop"}:
-        raise ValueError("Video questions require the full video")
+        raise InputValidationError("Video questions require the full video")
     if isinstance(source, dict) and "frames" in source:
         if source.keys() & {"path", "url", "data"}:
-            raise ValueError("Supply either frames or a video file")
+            raise InputValidationError("Supply either frames or a video file")
         frames, times = source["frames"], source.get("timestamps")
         duration = _duration(source.get("duration"), config)
         if (
@@ -244,7 +275,7 @@ def _read_frames(source, config, factor, *, patch=2, count_tokens=None):
             or not isinstance(times, list)
             or len(times) != len(frames)
         ):
-            raise ValueError("Every frame requires a timestamp")
+            raise InputValidationError("Every frame requires a timestamp")
         first = _image(frames[0], video_frame=True)
         size = _frame_size(*first.size, config["video_frame_max_pixels"], factor)
         chosen = sample(times, duration, size)
@@ -252,48 +283,63 @@ def _read_frames(source, config, factor, *, patch=2, count_tokens=None):
         for index in chosen:
             image = first if index == 0 else _image(frames[index], video_frame=True)
             if _frame_size(*image.size, config["video_frame_max_pixels"], factor) != size:
-                raise ValueError("Video frames must have consistent dimensions")
+                raise InputValidationError("Video frames must have consistent dimensions")
             selected.append(image.resize(size, Image.Resampling.BICUBIC))
     else:
         import av
 
+        decode_errors = _av_decode_errors(av)
         # Probe timestamps first. Decode only selected frames to RGB on the second pass.
-        with (
-            _source(source, "video") as file,
-            av.open(file, options={"protocol_whitelist": "pipe"}) as container,
-        ):
-            if not container.streams.video:
-                raise ValueError("No video stream found")
-            stream = container.streams.video[0]
-            seconds = (
-                float(stream.duration * stream.time_base)
-                if stream.duration
-                else (container.duration or 0) / av.time_base
-            )
-            duration = _duration(round(seconds, 6), config)
-            if (
-                isinstance(source, dict)
-                and "duration" in source
-                and abs(_duration(source["duration"], config) - duration) > 0.1
-            ):
-                raise ValueError("Supplied duration disagrees with the video file")
-            codec = stream.codec_context
-            size = _frame_size(codec.width, codec.height, config["video_frame_max_pixels"], factor)
-            times = []
-            for frame in container.decode(stream):
-                if frame.time is None:
-                    raise ValueError("Missing video frame timestamp")
-                times.append(round(frame.time, 6))
-            if not times:
-                raise ValueError("No video frames decoded")
-            times = [t - times[0] for t in times]
-            chosen = sample(times, duration, size)
-            container.seek(0, stream=stream)
-            picks = set(chosen)
-            decoded = (frame for i, frame in enumerate(container.decode(stream)) if i in picks)
-            selected = list(_rgb_frames(decoded, size))
-            if len(selected) != len(chosen):
-                raise ValueError("The decoded frames do not match the video timestamps")
+        with _source(source, "video") as file:
+            try:
+                container = av.open(file, options={"protocol_whitelist": "pipe"})
+            except (*decode_errors, EOFError, OSError) as exc:
+                raise InputValidationError("Invalid or damaged video data") from exc
+            with container:
+                if not container.streams.video:
+                    raise InputValidationError("No video stream found")
+                stream = container.streams.video[0]
+                seconds = (
+                    float(stream.duration * stream.time_base)
+                    if stream.duration and stream.time_base
+                    else (container.duration or 0) / av.time_base
+                )
+                duration = _duration(round(seconds, 6), config)
+                if (
+                    isinstance(source, dict)
+                    and "duration" in source
+                    and abs(_duration(source["duration"], config) - duration) > 0.1
+                ):
+                    raise InputValidationError("Supplied duration disagrees with the video file")
+                codec = stream.codec_context
+                if not isinstance(codec.width, int) or not isinstance(codec.height, int):
+                    raise InputValidationError("Invalid or damaged video data")
+                size = _frame_size(codec.width, codec.height, config["video_frame_max_pixels"], factor)
+                times = []
+                try:
+                    for frame in container.decode(stream):
+                        if frame.time is None:
+                            raise InputValidationError("Missing video frame timestamp")
+                        times.append(round(frame.time, 6))
+                except InputValidationError:
+                    raise
+                except (*decode_errors, EOFError, OSError) as exc:
+                    raise InputValidationError("Invalid or damaged video data") from exc
+                if not times:
+                    raise InputValidationError("No video frames decoded")
+                times = [t - times[0] for t in times]
+                chosen = sample(times, duration, size)
+                try:
+                    container.seek(0, stream=stream)
+                    picks = set(chosen)
+                    decoded = (frame for i, frame in enumerate(container.decode(stream)) if i in picks)
+                    selected = list(_rgb_frames(decoded, size))
+                except InputValidationError:
+                    raise
+                except (*decode_errors, EOFError, OSError) as exc:
+                    raise InputValidationError("Invalid or damaged video data") from exc
+                if len(selected) != len(chosen):
+                    raise InputValidationError("The decoded frames do not match the video timestamps")
     return selected, [times[i] for i in chosen], duration
 
 
@@ -318,8 +364,10 @@ def prepare_video(processor, source, config, *, count_tokens=None):
         groups += t
         pixels.append(batch["pixel_values_videos"])
     count = height * width // processor.merge_size**2
-    if math.ceil(len(times) / patch) != groups or groups * count > config["video_max_tokens"]:
-        raise ValueError("Invalid video grid or video token limit exceeded")
+    if math.ceil(len(times) / patch) != groups:
+        raise ValueError("Invalid video grid produced by video processor")
+    if groups * count > config["video_max_tokens"]:
+        raise InputValidationError("Video exceeds the token limit")
     prefix = _video_prefix(times, duration, patch, count)
     grid = batch["video_grid_thw"].new_tensor([[groups, height, width]])
     features = {"pixel_values_videos": torch.cat(pixels), "video_grid_thw": grid}

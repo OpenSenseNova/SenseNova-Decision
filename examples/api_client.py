@@ -8,10 +8,16 @@ from urllib.request import Request, urlopen
 
 HERE = Path(__file__).absolute().parent.resolve()
 DEFAULT_API = "http://127.0.0.1:18777"
+PROFILE_RESPONSE_HEADERS = (
+    "X-SenseNova-Profile",
+    "X-SenseNova-Profile-Config-Sha256",
+    "X-SenseNova-Noul-Rule",
+    "X-SenseNova-Box-Confidence-Rule",
+)
 
 
-def predict(payload, api=DEFAULT_API):
-    """Send a decision request and return the complete response, keyed by question ID in answers."""
+def predict(payload, api=DEFAULT_API, *, return_headers=False):
+    """Send a decision request and return the JSON response (or ``(result, profile_headers)`` when requested)."""
     headers = {"Content-Type": "application/json"}
     if "assets" in payload:
         headers["SenseNova-Danger-Zone-Images"] = "true"
@@ -20,8 +26,13 @@ def predict(payload, api=DEFAULT_API):
         data=json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8"),
         headers=headers,
     )
+    profile_headers = {}
     try:
         with urlopen(request, timeout=180) as response:
+            for header_name in PROFILE_RESPONSE_HEADERS:
+                header_val = response.headers.get(header_name)
+                if header_val is not None:
+                    profile_headers[header_name] = header_val
             result = json.load(response)
     except HTTPError as error:
         with error:
@@ -34,6 +45,8 @@ def predict(payload, api=DEFAULT_API):
         raise ValueError(f"Cannot reach {api}: {error.reason}. Check --api and the server status.") from error
     if not isinstance(result, dict) or not isinstance(result.get("answers"), dict):
         raise ValueError("Expected an API response with an answers object.")
+    if return_headers:
+        return result, profile_headers
     return result
 
 

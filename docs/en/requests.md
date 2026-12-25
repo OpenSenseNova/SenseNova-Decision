@@ -43,8 +43,8 @@ The [structured example](../../examples/en/structured/text.json) asks three ques
 | --- | --- | --- |
 | `choice` | A `criteria` object with 1–255 options. A `null` description uses the option name. | `choice` gives the most probable option, alongside `probabilities` and `confidence`. |
 | `score` | An ordered `criteria` array with 1–10 levels. | `score` gives the expected value, alongside `confidence`. The original descriptions in `legend` and the values in `probabilities` share string keys starting at `"0"`. |
-| `noul` | Omit `criteria` or describe either or both outcomes under `"true"` and `"false"`. | `noul` gives the probability of a true answer. There is no separate confidence field. |
-| `box` | Use exactly one image reference across `state` and this question’s `instructions`. Omit `criteria`. | `box` contains normalized `left`, `top`, `right` and `bottom` coordinates. The answer also includes `confidence`. |
+| `noul` | Omit `criteria` or describe either or both outcomes under `"true"` and `"false"`. | Under the default `raw` profile, `noul` gives the probability of a true answer (no separate confidence field). Under the opt-in `decisive` profile, `noul` holds the threshold decision score alongside `raw_noul` (original probability), `noul_rule`, `threshold`, `tie_breaks_true`, and `decisive_floor`. |
+| `box` | Use exactly one image reference across `state` and this question’s `instructions`. Omit `criteria`. | `box` contains normalized `left`, `top`, `right` and `bottom` coordinates. Under `raw`, the answer includes `confidence` (predicted IoU, three-field shape); under `decisive`, `confidence` holds the logit-scaled score alongside `raw_confidence`, `confidence_type="logit_scaled_iou"`, and `confidence_rule="logit_scale_v1"`. |
 
 Put images in the top-level `assets` object. In `{"photo":"p-7ab3"}`, the string value `p-7ab3` is the image ID. References match whole strings or substrings in the values of `state`, `instructions` and `criteria`. Object keys are skipped. Reference every asset. Each occurrence uses part of the question’s context budget, including repeated references and those in the shared `state`. Choose IDs that cannot occur accidentally in the text.
 
@@ -94,7 +94,7 @@ The [inspection record](../../examples/en/text.json) describes a mismatch, a rep
 | Noul (`noul`) | `loaded` | `noul` is about 0.00030. The record contains no loading confirmation. |
 | Score (`score`) | `verification` | `score` is about 1.99819. A second scan confirmed that the corrected label matches the order. |
 
-`noul` gives the probability that a statement is true. You can omit `criteria` or provide descriptions under `"false"` and `"true"`.
+Under the default `raw` profile, `noul` gives the probability that a statement is true (when the `decisive` profile is explicitly selected, `noul` holds the threshold decision score while `raw_noul` preserves the original probability). You can omit `criteria` or provide descriptions under `"false"` and `"true"`.
 
 For a `score` question, list 1 to 10 levels in `criteria` from lowest to highest. The response maps zero-based level numbers to descriptions in `legend` and gives each level a probability in `probabilities`. The example assigns 0 for identifying the mismatch, 1 for printing the replacement and 2 for verifying it. The expected score is `0 × p(0) + 1 × p(1) + 2 × p(2)`.
 
@@ -174,8 +174,8 @@ python examples\locate.py --video examples\assets\conveyor.mp4 "From the moment 
 | --- | --- |
 | Choice | `confidence` measures how far the highest option probability rises above a uniform distribution. For `n` options the formula is `(p_max − 1/n) / (1 − 1/n)`. |
 | Score | `score` is the expected value. Confidence rises as the distribution concentrates around the most probable level. |
-| Noul | `noul` is the probability that the statement is true. Values near 0.5 indicate uncertainty. There is no separate confidence field. |
-| Box | `predicted_iou` estimates the intersection over union of the predicted and reference boxes. |
+| Noul | Under the default `raw` profile, `noul` is the probability that the statement is true; values near 0.5 indicate uncertainty, and there is no separate confidence field. Under `decisive`, `noul` is the threshold decision score produced by `noul_rule`, while `raw_noul` preserves the original probability. |
+| Box | Under `raw`, `predicted_iou` estimates the intersection over union of the predicted and reference boxes (returned in `confidence` on structured `box`). Under `decisive`, `confidence` holds the logit-scaled score with `confidence_type="logit_scaled_iou"` and `confidence_rule="logit_scale_v1"`, while `raw_confidence` preserves the original predicted IoU. |
 | Temporal Grounding | `predicted_temporal_iou` estimates the intersection over union of the predicted and reference time intervals. |
 
-For native localization tasks, `confidence_type` identifies the metric and `confidence` holds the estimate. Set decision thresholds separately for each task using labeled data representative of the intended use.
+For native localization tasks, `confidence_type` identifies the metric and `confidence` holds the value. Use `raw` outputs for probability calibration metrics, and set task-specific decision thresholds using labeled data representative of the intended use.

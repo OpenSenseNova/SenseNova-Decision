@@ -17,7 +17,7 @@ from serve_sensenova_decision import MODEL, RequestError, create_worker, parse_a
 
 ASSETS = HERE / "assets"
 QUESTION_TYPES = {"choice": "Choice", "score": "Score", "noul": "Noul",
-                  "bbox": "Box", "temporal_grounding": "Temporal Grounding"}
+                  "bbox": "Box", "box": "Box", "temporal_grounding": "Temporal Grounding"}
 LOCALIZATION = {"image": "bbox", "video": "temporal_grounding"}
 TEXT_CASES = {
     "text": ("面单复核", "Label review"),
@@ -194,7 +194,7 @@ def render_answers(result, questions, lang="zh"):
              f'<small>{tokens:,} tokens{timing}</small></div>']
     answers = result["answers"]
     box_index = 0
-    multiple_boxes = sum(answer["type"] == "bbox" for answer in answers.values()) > 1
+    multiple_boxes = sum(answer["type"] in ("bbox", "box") for answer in answers.values()) > 1
     for key in dict.fromkeys([*questions, *answers]):
         answer = answers[key]
         kind = answer["type"]
@@ -202,7 +202,7 @@ def render_answers(result, questions, lang="zh"):
         prompt = escape(str(question.get("instructions", "")))
         parts.append("<section>")
         name = QUESTION_TYPES[kind]
-        if kind == "bbox" and multiple_boxes:
+        if kind in ("bbox", "box") and multiple_boxes:
             box_index += 1
             name += f" {box_index}"
         parts.append(f'<div class="answer-key"><b>{escape(key)}</b><span>{name}</span></div>')
@@ -226,15 +226,58 @@ def render_answers(result, questions, lang="zh"):
         elif kind == "score":
             parts.append(f'<strong>{answer["score"]:.3f} / {len(answer["legend"]) - 1}</strong>')
         elif kind == "noul":
-            parts.append(f'<strong>{tr("为真概率", "P(true)")} · {probability(answer["noul"])}</strong>')
-        elif kind == "bbox":
-            box = answer["bbox"]
-            coords = ", ".join(f'{box[k]:.3f}' for k in ("x1", "y1", "x2", "y2"))
-            if "confidence" in answer:
+            if "raw_noul" in answer:
+                parts.append(
+                    f'<strong>{tr("原始为真概率", "Raw P(true)")} · {probability(answer["raw_noul"])}</strong>'
+                )
+                if "noul_rule" in answer:
+                    rule_name = escape(str(answer["noul_rule"]))
+                    meta_items = [rule_name]
+                    if "threshold" in answer:
+                        meta_items.append(f'threshold={answer["threshold"]:g}')
+                    if "tie_breaks_true" in answer:
+                        tie_text = (
+                            tr("平票归真", "tie -> true")
+                            if answer["tie_breaks_true"]
+                            else tr("平票归假", "tie -> false")
+                        )
+                        meta_items.append(tie_text)
+                    score_label = tr("阈值决策分数", "Threshold decision score")
+                    meta_suffix = f" ({', '.join(meta_items)})"
+                else:
+                    score_label = tr("变换后分数", "Transformed score")
+                    meta_suffix = ""
+                parts.append(
+                    f'<div class="decision-score"><span>{score_label}{meta_suffix}</span> · '
+                    f'<b>{answer["noul"]:.3f}</b></div>'
+                )
+            else:
+                parts.append(f'<strong>{tr("为真概率", "P(true)")} · {probability(answer["noul"])}</strong>')
+        elif kind in ("bbox", "box"):
+            if "bbox" in answer:
+                box = answer["bbox"]
+                coords = ", ".join(f'{box[k]:.3f}' for k in ("x1", "y1", "x2", "y2"))
+            else:
+                box = answer["box"]
+                coords = ", ".join(f'{box[k]:.3f}' for k in ("left", "top", "right", "bottom"))
+            if "confidence" in answer and answer["confidence"] is not None:
                 confidence = answer["confidence"]
-                parts.append(f'<div class="box-result"><span>{tr("定位置信度", "Confidence")}</span>'
-                             f'<b>{probability(confidence)}</b>'
-                             f'<div class="track"><i style="width:{confidence:.4%}"></i></div></div>')
+                if "raw_confidence" in answer:
+                    raw_conf = answer["raw_confidence"]
+                    rule_name = escape(str(answer.get("confidence_rule", "logit_scale_v1")))
+                    parts.append(
+                        f'<div class="box-result"><span>{tr("原始预测 IoU", "Raw predicted IoU")}</span>'
+                        f'<b>{probability(raw_conf)}</b>'
+                        f'<div class="track"><i style="width:{raw_conf:.4%}"></i></div></div>'
+                    )
+                    parts.append(
+                        f'<div class="box-result"><span>{tr("变换定位分数", "Scaled box score")} ({rule_name})</span>'
+                        f'<b>{confidence:.3f}</b></div>'
+                    )
+                else:
+                    parts.append(f'<div class="box-result"><span>{tr("定位置信度", "Confidence")}</span>'
+                                 f'<b>{probability(confidence)}</b>'
+                                 f'<div class="track"><i style="width:{confidence:.4%}"></i></div></div>')
             parts.append(f'<details><summary>{tr("归一化坐标", "Normalized coordinates")}</summary>'
                          f'<code>({coords})</code></details>')
         elif kind == "temporal_grounding":

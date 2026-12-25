@@ -8,7 +8,7 @@
 
 ## System requirements
 
-The build steps below apply to GGUF. For Safetensors, follow the [PyTorch quick start](../../README.md#safetensors-inference) to install dependencies and download the weights. Use Python to run the [structured example](requests.md#structured-json) or [start the API service](api.md#start-the-service).
+The build steps below apply to GGUF. For Safetensors, follow the [PyTorch quick start](../safetensors-quickstart.md) to install dependencies and download the weights. Use Python to run the [structured example](requests.md#structured-json) or [start the API service](api.md#start-the-service).
 
 ```sh
 python inference.py --model_path ./models/SenseNova-Decision-4B --input examples/en/structured/text.json

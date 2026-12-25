@@ -22,7 +22,7 @@
 .\run.cmd --api
 ```
 
-**Safetensors，已激活 [PyTorch 环境](../README_CN.md#safetensors-原生推理)**
+**Safetensors，已激活 [PyTorch 环境](safetensors-quickstart_CN.md)**
 
 ```sh
 python serve_sensenova_decision.py --safetensors ./models/SenseNova-Decision-4B --port 18777
@@ -214,7 +214,12 @@ print(predict(payload)["answers"]["parcel"]["box"])
 | `--safetensors` | 未设置 | 指向本地 `model.safetensors` 或其所在目录，与 `--model-dir` 互斥 |
 | `--device` | `auto` | Safetensors 设备，也可选 `cuda`、`mps` 或 `cpu` |
 | `--processor-path` | 未设置 | Safetensors 本地分词和预处理文件目录 |
-| `--model-name` | `SenseNova-Decision` | 仅接受默认名称 |
+| `--model-name` | `SenseNova-Decision` | 基础服务模型名（`SenseNova-Decision` 或 `sensenova-decision-4b`；未开启 `--enable-profile-routes` 时仅暴露该单一名称） |
+| `--profile` | `raw` | Safetensors 默认输出配置：`raw`（别名 `default`）或 `decisive`（强阈值配置）。每次推理响应通过 HTTP 头 `X-SenseNova-Profile`、`X-SenseNova-Profile-Config-Sha256`（以及 `decisive` 生效时的 `X-SenseNova-Noul-Rule` 和 `X-SenseNova-Box-Confidence-Rule`）标识本次实际执行的配置 |
+| `--enable-profile-routes` | 未设置 | 显式开启后，在 Safetensors 模式下额外暴露 `<model-name>-raw` 与 `<model-name>-decisive` 锁定路由名（未同时开启 `--allow-request-profile` 时，请求体携带 `"profile"` 仍返回 `400`） |
+| `--cuda-graph` | `auto` | Safetensors CUDA Graph 模式（`auto`、`lazy` 或 `off`，若设置了环境变量 `SENSENOVA_CUDA_GRAPH` 则以环境变量为准）；`auto` 在绑定端口前预热 5 个常用分桶 |
+| `--no-fast-kernels` | 未设置 | 禁用 Safetensors FLA 调优缓存预填与解码层 BF16 Prefill 融合算子（不影响 `--cuda-graph`） |
+| `--allow-request-profile` | 未设置 | 允许客户端在 Safetensors 请求体中传入 `"profile"` 覆盖基础模型名的默认配置（与 `-raw` / `-decisive` 后缀锁定路由冲突时返回 `400`） |
 | `--media-root` | 未设置 | 默认从项目根目录解析相对路径，仅允许访问 `examples/assets/` 内的文件。指定目录后，从该目录解析相对路径，且仅允许访问其中的文件 |
 | `--max-request-mib` | `256` | 请求体大小上限，单位为 MiB。gzip、zstd 解压前后和原生请求中展开后的图片总字节数均受此限制，结构化请求另有 32 MiB 上限 |
 | `--max-inflight` | `64` | 同时接收和处理的请求数上限。单个模型进程按顺序执行推理 |

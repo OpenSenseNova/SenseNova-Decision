@@ -9,3 +9,7 @@ See ../licenses/Qwen-Apache-2.0.txt.
 
 Flash Linear Attention components retain their MIT license.
 See ../licenses/FLA-MIT.txt.
+
+The optional runtime utilities, unit-offset RMSNorm and SwiGLU Triton kernels,
+and autotuner cache metadata in sensenova_decision/fast_runtime/ are original
+SenseNova code licensed under the Apache License, Version 2.0.

@@ -20,9 +20,43 @@ def mapping(values, **limits):
     return {"type": "object", "additionalProperties": values, **limits}
 
 
-def schemas():
+def schemas(
+    allowed_models=(MODEL,),
+    *,
+    base_model=None,
+    default_profile="raw",
+    enable_profile_routes=False,
+    allow_request_profile=False,
+):
     text = {"type": "string"}
-    model = {"type": "string", "const": MODEL}
+    names = tuple(allowed_models) if allowed_models else (MODEL,)
+    default_model = base_model if base_model else names[0]
+    model = (
+        {"type": "string", "const": default_model}
+        if len(names) == 1
+        else {"type": "string", "enum": list(names)}
+    )
+    if enable_profile_routes:
+        profile_prop = {
+            "type": "string",
+            "enum": ["raw", "default", "decisive"],
+            "description": (
+                f"Optional per-request output profile override. When omitted, the bare model "
+                f"route ({default_model}) defaults to '{default_profile}', while suffix-locked "
+                f"routes ({default_model}-raw and {default_model}-decisive) use their locked "
+                f"suffix profile and reject conflicting values with HTTP 400."
+            ),
+        }
+    else:
+        profile_prop = {
+            "type": "string",
+            "enum": ["raw", "default", "decisive"],
+            "default": default_profile,
+            "description": (
+                f"Optional per-request output profile override on {default_model} "
+                f"(defaults to '{default_profile}' when omitted)."
+            ),
+        }
     number = {"type": "number"}
     probability = {"type": "number", "minimum": 0, "maximum": 1}
     index = {"type": "integer", "const": 0}
@@ -60,54 +94,103 @@ def schemas():
         question("temporal_grounding", ["instructions"], video=index),
     ]
     inputs = {
-        "model": {**model, "default": MODEL},
+        "model": {**model, "default": default_model},
         "state": content,
         "image": {"oneOf": [text, ref("Media")]},
         "images": array({"oneOf": [text, ref("Media")]}),
         "videos": array({"oneOf": [text, ref("Media"), ref("VideoFrames")]}, maxItems=1),
         "assets": mapping(ref("Asset"), minProperties=1),
     }
+    if allow_request_profile:
+        inputs["profile"] = profile_prop
+    route_note = (
+        f" Exposed routes: {', '.join(names)} (suffixes -raw and -decisive lock the active profile)."
+        if enable_profile_routes
+        else ""
+    )
+    request_forbidden = [
+        ["image", "videos"],
+        ["image", "assets"],
+        ["images", "videos"],
+        ["images", "assets"],
+        ["videos", "assets"],
+    ]
+    if not allow_request_profile:
+        request_forbidden.append(["profile"])
     request = {
         "type": "object", "required": ["questions"],
         "description": "Requests use the structured format by default. Native media fields or bbox and "
                        "temporal_grounding questions select the native format. Native choice and score require "
-                       "at least two options or levels.",
+                       "at least two options or levels." + route_note,
         "properties": {**inputs, "questions": {"oneOf": [
             mapping(ref("Question"), minProperties=1), array(ref("Question"), minItems=1)]}},
-        "not": {"anyOf": [{"required": pair} for pair in
-                          (["image", "videos"], ["image", "assets"], ["images", "videos"],
-                           ["images", "assets"], ["videos", "assets"])]},
+        "not": {"anyOf": [{"required": pair} for pair in request_forbidden]},
     }
+    structured_props = {
+        "model": inputs["model"],
+        "state": content,
+        "questions": mapping(ref("StructuredQuestion"), minProperties=1),
+        "assets": mapping(ref("StructuredAsset"), minProperties=1),
+    }
+    if allow_request_profile:
+        structured_props["profile"] = profile_prop
+    structured_forbidden = ["images", "image", "videos", "audio", "files"]
+    if not allow_request_profile:
+        structured_forbidden.append("profile")
     structured_request = {
         "type": "object", "required": ["state", "questions"],
         "description": "Use image asset IDs in string values. Each image reference uses part of the question’s context budget. "
-                       "A box question requires exactly one image reference.",
-        "properties": {"model": inputs["model"], "state": content,
-                       "questions": mapping(ref("StructuredQuestion"), minProperties=1),
-                       "assets": mapping(ref("StructuredAsset"), minProperties=1)},
-        "not": {"anyOf": [{"required": [key]} for key in ("images", "image", "videos", "audio", "files")]},
+                       "A box question requires exactly one image reference." + route_note,
+        "properties": structured_props,
+        "not": {"anyOf": [{"required": [key]} for key in structured_forbidden]},
     }
     choice_request = {
         "type": "object", "required": ["options"],
         "properties": {**inputs, "question": text, "options": array(text, minItems=2, maxItems=255)},
     }
+    if not allow_request_profile:
+        choice_request["not"] = {"required": ["profile"]}
 
-    def answer(kind, **fields):
-        return obj(type={"const": kind}, **fields)
+    def answer(kind, optional=None, **fields):
+        schema = obj(type={"const": kind}, **fields)
+        if optional:
+            schema["properties"] = {**schema["properties"], **optional}
+        return schema
 
     def coordinates(*names):
         return obj(**{name: probability for name in names})
 
-    location = {"image": index, "confidence": probability, "confidence_type": {"const": "predicted_iou"}}
+    location = {
+        "image": index,
+        "confidence": probability,
+        "confidence_type": {"type": "string", "enum": ["predicted_iou", "logit_scaled_iou"]},
+    }
     unit = {"const": "seconds"}
+    noul_decisive_meta = {
+        "raw_noul": probability,
+        "noul_rule": {"type": "string", "enum": ["binary_threshold_v1", "piecewise_smooth_v1"]},
+        "threshold": probability,
+        "tie_breaks_true": {"type": "boolean"},
+        "decisive_floor": probability,
+    }
+    box_decisive_meta = {
+        "raw_confidence": probability,
+        "confidence_rule": {"type": "string", "const": "logit_scale_v1"},
+    }
+    prob_decisive_meta = {"raw_probabilities": mapping(probability)}
     answers = [
-        answer("choice", choice=text, probabilities=mapping(probability), confidence=probability),
-        answer("score", score=number, legend=mapping(content), probabilities=mapping(probability),
-               confidence=probability),
-        answer("noul", noul=probability),
-        answer("bbox", bbox=coordinates("x1", "y1", "x2", "y2"),
+        answer("choice", optional=prob_decisive_meta, choice=text,
+               probabilities=mapping(probability), confidence=probability),
+        answer("score", optional=prob_decisive_meta, score=number, legend=mapping(content),
+               probabilities=mapping(probability), confidence=probability),
+        answer("noul", optional=noul_decisive_meta, noul=probability),
+        answer("bbox", optional=box_decisive_meta, bbox=coordinates("x1", "y1", "x2", "y2"),
                coordinate_format={"const": "normalized_xyxy"}, **location),
-        answer("box", box=coordinates("left", "top", "right", "bottom"),
+        answer("box", optional={
+            "image": index,
+            "confidence_type": {"type": "string", "enum": ["predicted_iou", "logit_scaled_iou"]},
+            **box_decisive_meta,
+        }, box=coordinates("left", "top", "right", "bottom"),
                confidence={"anyOf": [probability, {"type": "null"}]}),
         answer("temporal_grounding", video=index, duration=seconds, unit=unit,
                segment=array(seconds, minItems=2, maxItems=2), start_time=seconds, end_time=seconds,
@@ -115,34 +198,154 @@ def schemas():
                time_segment=obj(start=seconds, end=seconds, unit=unit),
                confidence=probability, confidence_type={"const": "predicted_temporal_iou"}),
     ]
+    structured_box_answer = answer(
+        "box",
+        optional={**box_decisive_meta, "confidence_type": {"const": "logit_scaled_iou"}},
+        box=coordinates("left", "top", "right", "bottom"),
+        confidence={"anyOf": [probability, {"type": "null"}]},
+    )
     count = {"type": "integer", "minimum": 0}
-    common = {"model": model, "wall_ms": number, "usage": obj(input_tokens=count, output_tokens=count)}
+    usage_schema = obj(input_tokens=count, output_tokens=count)
+    common = {"model": model, "wall_ms": number, "usage": usage_schema}
+    structured_answers = {"oneOf": [answers[0], answers[1], answers[2], structured_box_answer]}
+    structured_result = {
+        "type": "object",
+        "required": ["model", "answers", "usage"],
+        "additionalProperties": False,
+        "description": "Strict three-field v1 structured response without wall_ms.",
+        "properties": {
+            "model": model,
+            "answers": mapping(ref("StructuredAnswer"), minProperties=1),
+            "usage": usage_schema,
+        },
+    }
+    native_result = {
+        "type": "object",
+        "required": ["model", "answers", "usage", "wall_ms"],
+        "additionalProperties": False,
+        "description": "Native HTTP response including wall_ms timing.",
+        "properties": {
+            "answers": mapping(ref("Answer"), minProperties=1),
+            **common,
+        },
+    }
+    shorthand_result = {
+        "type": "object",
+        "required": [
+            "model",
+            "answers",
+            "usage",
+            "wall_ms",
+            "choice",
+            "choice_index",
+            "probabilities",
+         ],
+        "additionalProperties": False,
+        "description": (
+            "Shorthand choice response on /v1/decisions or /v1/systemone "
+            "including answers, wall_ms, and top-level choice fields."
+        ),
+        "properties": {
+            "answers": mapping(ref("Answer"), minProperties=1),
+            "choice": text,
+            "choice_index": count,
+            "probabilities": array(probability),
+            **common,
+        },
+    }
+    model_entry = {
+        "type": "object",
+        "required": ["name"],
+        "additionalProperties": False,
+        "properties": {
+            "name": model,
+            "profile": {"type": "string", "enum": ["raw", "decisive"]},
+        },
+    }
+    precision_entry = obj(param_dtype=text, compute_dtype=text, output_dtype=text)
+    health_ok = {
+        "type": "object",
+        "required": ["status"],
+        "properties": {
+            "status": {"const": "ok"},
+            "default_profile": {"type": "string", "enum": ["raw", "decisive"]},
+            "enable_profile_routes": {"type": "boolean"},
+            "allow_request_profile": {"type": "boolean"},
+            "models": array(ref("ModelEntry"), minItems=1),
+            "fla_fast_path": {"type": "object"},
+            "prefill_fusion": {"type": "object"},
+            "cuda_graph": {"type": "object"},
+            "fp32_heads": mapping(text),
+            "readout_precision": mapping(precision_entry),
+        },
+    }
+    health_unavailable = {
+        "type": "object",
+        "required": ["status"],
+        "properties": {
+            "status": {"const": "unavailable"},
+            "reason": text,
+        },
+    }
+    error_schema = {
+        "type": "object",
+        "required": ["detail"],
+        "properties": {"detail": text, "request_id": text},
+    }
     return {
         "Media": media, "VideoFrames": frames, "Asset": asset, "StructuredAsset": structured_asset,
         "Question": {"oneOf": questions}, "Answer": {"oneOf": answers},
+        "StructuredAnswer": structured_answers,
         "StructuredQuestion": {"oneOf": [questions[i] for i in (0, 1, 2, 4)]},
         "StructuredRequest": structured_request, "DecisionRequest": request, "ChoiceRequest": choice_request,
-        "DecisionResult": {"type": "object", "required": ["model", "answers", "usage"],
-                           "description": "Structured results have model, answers and usage. Native results also include wall_ms.",
-                           "properties": {"answers": mapping(ref("Answer"), minProperties=1), **common}},
+        "StructuredDecisionResult": structured_result,
+        "NativeDecisionResult": native_result,
+        "ShorthandDecisionResult": shorthand_result,
+        "DecisionResult": {
+            "type": "object",
+            "required": ["model", "answers", "usage"],
+            "description": (
+                "Structured results strictly contain model, answers, and usage (no wall_ms). "
+                "Native results add wall_ms, and shorthand ChoiceRequest submissions also "
+                "include top-level choice, choice_index, and probabilities."
+            ),
+            "properties": {
+                "answers": mapping(ref("Answer"), minProperties=1),
+                "choice": text,
+                "choice_index": count,
+                "probabilities": array(probability),
+                **common,
+            },
+            "oneOf": [
+                ref("StructuredDecisionResult"),
+                ref("NativeDecisionResult"),
+                ref("ShorthandDecisionResult"),
+            ],
+        },
         "ChoiceResult": obj(choice=text, choice_index=count, probabilities=array(probability), **common),
-        "Error": obj(detail=text),
+        "ModelEntry": model_entry,
+        "HealthStatus": health_ok,
+        "HealthUnavailable": health_unavailable,
+        "Error": error_schema,
         "CapacityError": obj(detail=array(obj(loc=array(text), msg=text, type=text))),
     }
 
 
-def response(description, schema):
-    return {"description": description, "content": {"application/json": {"schema": schema}}}
+def response(description, schema, headers=None):
+    out = {"description": description, "content": {"application/json": {"schema": schema}}}
+    if headers:
+        out["headers"] = headers
+    return out
 
 
-def request_examples(route):
+def request_examples(route, *, base_model=MODEL):
     png = ("iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAHElEQVR4nGP4TyJgoKcGBgbs"
            "aFQDfTUQB4aDBgDAen2fpitsVAAAAABJRU5ErkJggg==")
     return {name: {"value": value} for name, value in {
         "routing": route,
         "noul": {"state": "The parcel was not loaded.", "questions": {
             "loaded": {"type": "noul", "instructions": "Was the parcel loaded?"}}},
-        "choice": {"model": MODEL, "state": "The label is torn.", "questions": {
+        "choice": {"model": base_model, "state": "The label is torn.", "questions": {
             "action": {"type": "choice", "criteria": {"scan": "Scan the label", "replace": "Replace the label"}}}},
         "score": {"state": {"checks": ["Scan passed", "Destination confirmed"]}, "questions": {
             "review": {"type": "score", "criteria": ["Pending", {"status": "Confirmed"}]}}},
@@ -151,18 +354,49 @@ def request_examples(route):
     }.items()}
 
 
-def build_spec(example, endpoints):
+def build_spec(
+    example,
+    endpoints,
+    *,
+    allowed_models=(MODEL,),
+    base_model=None,
+    default_profile="raw",
+    enable_profile_routes=False,
+    allow_request_profile=False,
+):
+    names = tuple(allowed_models) if allowed_models else (MODEL,)
+    default_model = base_model if base_model else names[0]
     route = example["questions"]["route"]
     single = {"state": example["state"], "question": route["instructions"],
               "options": list(route["criteria"].values())}
     paths = {
         "/health": {"get": {"responses": {
-            "200": response("Ready", obj(status={"const": "ok"})),
-            "503": response("Unavailable", obj(status={"const": "unavailable"})),
+            "200": response("Ready", ref("HealthStatus")),
+            "503": response("Unavailable", ref("HealthUnavailable")),
         }}},
         "/v1/models": {"get": {"responses": {
-            "200": response("Loaded model", obj(models=array(obj(name={"const": MODEL})))),
+            "200": response("Loaded model routes", obj(models=array(ref("ModelEntry"), minItems=1))),
         }}},
+    }
+    profile_headers = {
+        "X-SenseNova-Profile": {
+            "description": "Effective post-readout output profile for this response (raw or decisive).",
+            "schema": {"type": "string", "enum": ["raw", "decisive"]},
+        },
+        "X-SenseNova-Profile-Config-Sha256": {
+            "description": "SHA-256 hex digest of the effective profile configuration.",
+            "schema": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        },
+        "X-SenseNova-Noul-Rule": {
+            "description": "Present when X-SenseNova-Profile is decisive; names the active Noul rule.",
+            "required": False,
+            "schema": {"type": "string", "enum": ["binary_threshold_v1", "piecewise_smooth_v1"]},
+        },
+        "X-SenseNova-Box-Confidence-Rule": {
+            "description": "Present when X-SenseNova-Profile is decisive and box confidence scaling is active.",
+            "required": False,
+            "schema": {"type": "string", "const": "logit_scale_v1"},
+        },
     }
     errors = {code: response(message, ref("Error")) for code, message in (
         ("400", "Invalid request"), ("408", "Request timed out"), ("413", "Request too large"),
@@ -176,13 +410,17 @@ def build_spec(example, endpoints):
         result = ref("ChoiceResult" if legacy else "DecisionResult")
         upload = obj(request={"type": "string", "contentMediaType": "application/json", "contentSchema": schema})
         upload["additionalProperties"] = {"type": "string", "format": "binary"}
-        sample = {"example": single} if legacy else {"examples": request_examples(example)}
+        sample = (
+            {"example": single}
+            if legacy
+            else {"examples": request_examples(example, base_model=default_model)}
+        )
         paths[path] = {"post": {
             "requestBody": {"required": True, "content": {
                 "application/json": {"schema": schema, **sample},
                 "multipart/form-data": {"schema": upload},
             }},
-            "responses": {"200": response("Decision results", result), **errors},
+            "responses": {"200": response("Decision results", result, headers=profile_headers), **errors},
         }}
         if not legacy:
             paths[path]["post"]["parameters"] = [{
@@ -190,5 +428,17 @@ def build_spec(example, endpoints):
                 "description": "Required for structured requests with assets or box questions.",
                 "schema": {"type": "string", "const": "true"},
             }]
-    return {"openapi": "3.1.0", "info": {"title": MODEL, "version": "v1"},
-            "paths": paths, "components": {"schemas": schemas()}}
+    return {
+        "openapi": "3.1.0",
+        "info": {"title": default_model, "version": "v1"},
+        "paths": paths,
+        "components": {
+            "schemas": schemas(
+                names,
+                base_model=default_model,
+                default_profile=default_profile,
+                enable_profile_routes=enable_profile_routes,
+                allow_request_profile=allow_request_profile,
+            )
+        },
+    }

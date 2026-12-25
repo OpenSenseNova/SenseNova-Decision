@@ -15,5 +15,11 @@ dependencies = [
     "transformers==5.13.1",
 ]
 
+[project.optional-dependencies]
+cuda = [
+    "causal-conv1d>=1.5",
+    "flash-linear-attention>=0.4.2",
+]
+
 [tool.uv]
 package = false

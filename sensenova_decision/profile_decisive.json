@@ -1,0 +1,20 @@
+{
+  "profile": "decisive",
+  "schema_version": 1,
+  "temperature_by_type": {
+    "choice": 1.0,
+    "noul": 1.0,
+    "score": 1.0
+  },
+  "noul_rule": "binary_threshold_v1",
+  "threshold": 0.5,
+  "tie_breaks_true": true,
+  "decisive_floor": 0.801,
+  "smooth_gamma": 1.5,
+  "smooth_margin": 0.004,
+  "box_confidence_rule": "logit_scale_v1",
+  "box_logit_scale": {
+    "a": 2.0,
+    "b": 0.0
+  }
+}

@@ -8,7 +8,7 @@
 
 ## 运行环境
 
-以下构建步骤适用于 GGUF。使用 Safetensors 时，请按 [PyTorch 快速开始](../README_CN.md#safetensors-原生推理)安装依赖并下载权重，可直接用 Python 运行 [结构化示例](requests.md#structured-json)或[启动 API 服务](api.md#启动服务)。
+以下构建步骤适用于 GGUF。使用 Safetensors 时，请按 [PyTorch 快速开始](safetensors-quickstart_CN.md)安装依赖并下载权重，可直接用 Python 运行 [结构化示例](requests.md#structured-json)或[启动 API 服务](api.md#启动服务)。
 
 ```sh
 python inference.py --model_path ./models/SenseNova-Decision-4B --input examples/structured/text.json

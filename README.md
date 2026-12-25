@@ -51,12 +51,15 @@ Download either model and the [shared F16 vision projector](https://huggingface.
 
 This example shows how to detect phishing emails. Run the commands in Bash on Linux or macOS with Git and [uv](docs/en/build.md#install-uv).
 
+> **Preview branch checkout:** While evaluating the runtime optimization and output-profile preview before it merges into `main`, clone `--branch feat/fast-inference-and-profiles` as shown below and verify `git rev-parse HEAD` against the full commit SHA listed in the release or preview note prior to running `uv sync` (omit `--branch feat/fast-inference-and-profiles` for the default `main` branch).
+
 ```bash
-git clone --depth 1 https://github.com/OpenSenseNova/SenseNova-Decision.git
+git clone --depth 1 --branch feat/fast-inference-and-profiles https://github.com/OpenSenseNova/SenseNova-Decision.git
 cd SenseNova-Decision
+git rev-parse HEAD
 uv sync --locked --python 3.12
 source .venv/bin/activate
-# If needed, run hf auth login.
+# If needed, run hf auth login. Downloads model.safetensors (~9.1 GB file size) and native/* processor files.
 hf download sensenova/SenseNova-Decision-4B \
   --include 'model.safetensors' --include 'native/*' \
   --local-dir ./models/SenseNova-Decision-4B
@@ -64,6 +67,14 @@ python inference.py --model_path ./models/SenseNova-Decision-4B --input examples
 ```
 
 The model assigns a probability to each of four categories for the [sample email](examples/en/email.json). For this email, `answers.category.choice` should be `"phishing"`.
+
+<details>
+<summary>Optional CUDA optimizations and output profiles (<code>raw</code> vs. <code>decisive</code>)</summary>
+
+- **CUDA runtime optimizations:** On Linux hosts with NVIDIA GPUs and a matching CUDA toolkit, install the optional **Flash Linear Attention (FLA)** and causal convolution kernels (`uv sync --locked --python 3.12 --extra cuda`) to accelerate gated linear-attention layers, alongside optional decoder-layer prefill fusions and discrete-bucket CUDA Graphs (`--cuda-graph auto|lazy|off`). On explicit `--device cpu` or `--device mps`, SenseNova-Decision's own runtime path skips `torch.cuda` probing and CUDA stream creation (upstream `transformers` may still query `torch.cuda.is_available()` once when `Qwen3_5Model` is first imported in a fresh Python process), and the HTTP executor's startup timeout bounds worker-thread and CUDA-stream initialization rather than total checkpoint loading time. Applicability conditions, static buffer costs, and verified hardware/software combinations are documented in the [Safetensors guide](docs/safetensors-quickstart.md).
+- **Output profiles:** Safetensors uses `raw` by default, returning the model's `torch.float32` readout probabilities (including **Noul** binary yes/no proposition probabilities) and `predicted_iou` box confidence, as used for general applications and **Decision Index (DI)**. The optional `decisive` profile (`--profile decisive`) reuses the loaded weights and applies fixed preset rules (`binary_threshold_v1` mapping mid-range Noul scores inside `(0.199, 0.801)` to `0.199` or `0.801`, and `logit_scale_v1` rescaling scalar box confidence with `a=2.0, b=0.0` while preserving `raw_noul`, `raw_confidence`, and exact box coordinates). When reporting benchmark evaluations, state the selected profile (and configuration SHA-256) and report the corresponding `raw` results alongside any `decisive` results.
+
+</details>
 
 <details>
 <summary>C++ inference (GGUF) · Linux, macOS and Windows</summary>

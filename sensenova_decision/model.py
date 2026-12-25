@@ -7,6 +7,17 @@ from torch import nn
 from torch.nn import functional as F
 from transformers import Qwen3_5Config, Qwen3_5Model
 
+from .calibration import rating_stats as _rating_stats
+from .fast_runtime.fused_ops import sync_fast_prefill
+from .fast_runtime.precision import (
+    _autocast_disabled_ctx,
+    _is_low_precision_float_dtype,
+    cast_backbone_preserving_fp32_norm,
+    enforce_fp32_heads,
+    fp32_lm_head_logits,
+    install_fp32_final_norm,
+    safe_decision_model_to,
+)
 from .processing import EncodedQuestion
 
 
@@ -20,29 +31,21 @@ class ScalarHead(nn.Module):
         self.out_proj = nn.Linear(width, 1)
 
     def forward(self, states):
-        features = self.norm(states).reshape(-1, self.in_proj.in_features)
-        return self.out_proj(F.silu(self.in_proj(features))).squeeze(-1)
-
-
-def _rating_stats(probabilities, mode):
-    """Compute the expected level and concentration around the modal level."""
-    levels = [(int(key), weight) for key, weight in probabilities.items()]
-    center = int(mode)
-    n = len(levels)
-    mean = math.fsum(level * weight for level, weight in levels)
-    if n == 1:
-        return mean, 1.0
-
-    distance = math.fsum(weight * abs(level - center) for level, weight in levels)
-    midpoint = (n - 1) / 2
-    uniform = math.fsum(abs(level - midpoint) for level in range(n)) / n
-    return mean, max(0.0, 1 - distance / uniform)
+        with _autocast_disabled_ctx(states):
+            states_f = states.float()
+            features = self.norm(states_f).reshape(-1, self.in_proj.in_features)
+            return self.out_proj(F.silu(self.in_proj(features))).squeeze(-1)
 
 
 def _classification(kind, keys, logits, criteria):
-    if not torch.isfinite(logits).all():
+    with _autocast_disabled_ctx(logits):
+        logits_f = logits.float()
+        probs_f = logits_f.softmax(dim=-1)
+    n_keys = len(keys)
+    combined = torch.cat((logits_f[:n_keys], probs_f[:n_keys]), dim=-1).tolist()
+    if not all(math.isfinite(v) for v in combined[:n_keys]):
         raise ValueError("Non-finite classification logits")
-    weights = logits.float().softmax(dim=-1).tolist()
+    weights = combined[n_keys:]
     probabilities = dict(zip(keys, weights, strict=True))
     if kind == "noul":
         return {"type": kind, "noul": probabilities["true"]}
@@ -59,33 +62,40 @@ def _classification(kind, keys, logits, criteria):
         "type": kind,
         "score": score,
         "probabilities": probabilities,
-        "confidence": confidence,
         "legend": criteria if isinstance(criteria, dict) else dict(zip(keys, criteria, strict=True)),
+        "confidence": confidence,
     }
 
 
 def _localization(values, quality, duration):
-    if not torch.isfinite(values).all() or not math.isfinite(quality):
+    if torch.is_tensor(quality):
+        combined = torch.cat((values.float().reshape(-1), quality.float().reshape(1)), dim=0).tolist()
+        coords = combined[:-1]
+        quality_val = combined[-1]
+    else:
+        coords = values.float().tolist()
+        quality_val = float(quality)
+    if not all(math.isfinite(v) for v in coords) or not math.isfinite(quality_val):
         raise ValueError("Non-finite localization prediction")
     if duration is None:
-        x1, y1, x2, y2 = values.tolist()
+        x1, y1, x2, y2 = coords
         return {
             "type": "bbox",
             "image": 0,
             "coordinate_format": "normalized_xyxy",
             "bbox": {"x1": min(x1, x2), "y1": min(y1, y2), "x2": max(x1, x2), "y2": max(y1, y2)},
-            "confidence": quality,
+            "confidence": quality_val,
             "confidence_type": "predicted_iou",
         }
-    segment = values.sort().values
+    lo, hi = sorted(coords)
     return {
         "type": "temporal_grounding",
         "video": 0,
         "unit": "seconds",
         "duration": duration,
-        "segment": (segment * duration).tolist(),
-        "normalized_segment": segment.tolist(),
-        "confidence": quality,
+        "segment": [lo * duration, hi * duration],
+        "normalized_segment": [lo, hi],
+        "confidence": quality_val,
         "confidence_type": "predicted_temporal_iou",
     }
 
@@ -93,12 +103,15 @@ def _localization(values, quality, duration):
 class DecisionModel(nn.Module):
     def __init__(self, backbone, head):
         super().__init__()
+        self._in_managed_cast = False
         config = Qwen3_5Config.from_dict(backbone)
         config._attn_implementation = "sdpa"
         # Each question is a complete sequence. Transformers applies this flag
         # to text SDPA. DeltaNet retains its recurrent, causal update.
         config.text_config.is_causal = False
+        config.text_config.use_cache = False
         self.model = Qwen3_5Model(config)
+        install_fp32_final_norm(self.model.language_model)
 
         size = config.text_config.hidden_size
         self.lm_head = nn.Linear(size, head["num_classes"], bias=False)
@@ -107,21 +120,111 @@ class DecisionModel(nn.Module):
         self.temporal_head = ScalarHead(size, time["intermediate_size"])
         self.bbox_confidence_head = ScalarHead(size, bbox["confidence_size"], 4)
         self.temporal_confidence_head = ScalarHead(size, time["confidence_size"], 2)
+        self._graph_runner = None
+        enforce_fp32_heads(self, include_lm_head=True, verify=False)
+
+    def _notify_lifecycle_change(self) -> None:
+        sync_fast_prefill(self)
+        runner = getattr(self, "_graph_runner", None)
+        if runner is not None and callable(getattr(runner, "reset", None)):
+            runner.reset()
+
+    def _run_managed_cast(self, op):
+        self._in_managed_cast = True
+        try:
+            return op()
+        finally:
+            self._in_managed_cast = False
+
+    def _apply(self, fn, recurse=True):
+        if getattr(self, "_in_managed_cast", False):
+            return super()._apply(fn, recurse=recurse)
+
+        def _op():
+            result = super(DecisionModel, self)._apply(fn, recurse=recurse)
+            if (
+                hasattr(self, "model")
+                and hasattr(self, "lm_head")
+                and hasattr(self, "temporal_confidence_head")
+            ):
+                target_dev = self.lm_head.weight.device
+                install_fp32_final_norm(self.model.language_model, device=target_dev)
+                enforce_fp32_heads(self, device=target_dev, include_lm_head=True, verify=False)
+                self._notify_lifecycle_change()
+            return result
+
+        return self._run_managed_cast(_op)
+
+    def to(self, *args, **kwargs):
+        def _op():
+            safe_decision_model_to(self, self.model, super(DecisionModel, self).to, *args, **kwargs)
+            self._notify_lifecycle_change()
+            return self
+
+        return self._run_managed_cast(_op)
+
+    def bfloat16(self):
+        def _op():
+            cast_backbone_preserving_fp32_norm(self.model, self.model.bfloat16)
+            enforce_fp32_heads(self, include_lm_head=True, verify=True)
+            self._notify_lifecycle_change()
+            return self
+
+        return self._run_managed_cast(_op)
+
+    def half(self):
+        def _op():
+            cast_backbone_preserving_fp32_norm(self.model, self.model.half)
+            enforce_fp32_heads(self, include_lm_head=True, verify=True)
+            self._notify_lifecycle_change()
+            return self
+
+        return self._run_managed_cast(_op)
+
+    def type(self, dst_type):
+        def _op():
+            if _is_low_precision_float_dtype(dst_type):
+                cast_backbone_preserving_fp32_norm(self.model, lambda: self.model.type(dst_type))
+            else:
+                super(DecisionModel, self).type(dst_type)
+                install_fp32_final_norm(self.model.language_model)
+            enforce_fp32_heads(self, include_lm_head=True, verify=True)
+            self._notify_lifecycle_change()
+            return self
+
+        return self._run_managed_cast(_op)
+
+    def load_state_dict(self, state_dict, strict=True, assign=False):
+        result = super().load_state_dict(state_dict, strict=strict, assign=assign)
+        enforce_fp32_heads(self, include_lm_head=True, verify=False)
+        install_fp32_final_norm(self.model.language_model)
+        self._notify_lifecycle_change()
+        return result
 
     def forward(self, question: EncodedQuestion, criteria=None):
         device = self.lm_head.weight.device
         inputs = {key: value.to(device) for key, value in question.inputs.items()}
-        self.model.rope_deltas = None
-        hidden = self.model(**inputs, use_cache=False, return_dict=True).last_hidden_state[0]
-        if not question.positions:
-            logits = self.lm_head(hidden[-1])[: len(question.keys)]
-            return _classification(question.kind, question.keys, logits, criteria)
 
-        states = hidden[question.positions]
-        if question.kind == "bbox":
-            values = self.bbox_head(states).sigmoid().float()
-            quality = self.bbox_confidence_head(states)
+        runner = getattr(self, "_graph_runner", None)
+        if runner is not None and runner.stats.enabled:
+            readout = runner.forward_readout(inputs, question.positions or None)
+            if not question.positions:
+                logits = fp32_lm_head_logits(readout[0], self.lm_head)[: len(question.keys)]
+                return _classification(question.kind, question.keys, logits, criteria)
+            states = readout
         else:
-            values = self.temporal_head(states).float().sigmoid()
-            quality = self.temporal_confidence_head(states)
-        return _localization(values, quality.float().sigmoid().item(), question.duration)
+            self.model.rope_deltas = None
+            hidden = self.model(**inputs, use_cache=False, return_dict=True).last_hidden_state[0]
+            if not question.positions:
+                logits = fp32_lm_head_logits(hidden[-1], self.lm_head)[: len(question.keys)]
+                return _classification(question.kind, question.keys, logits, criteria)
+            states = hidden[question.positions].float()
+
+        with _autocast_disabled_ctx(states):
+            if question.kind == "bbox":
+                values = self.bbox_head(states).float().sigmoid()
+                quality = self.bbox_confidence_head(states).float().sigmoid()
+            else:
+                values = self.temporal_head(states).float().sigmoid()
+                quality = self.temporal_confidence_head(states).float().sigmoid()
+        return _localization(values, quality, question.duration)
