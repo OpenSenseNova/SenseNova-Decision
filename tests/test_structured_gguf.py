@@ -83,6 +83,20 @@ class StructuredWorker(unittest.TestCase):
         self.assertEqual(together["answers"]["n"], text["answers"]["n"])
         self.assertGreater(single["usage"]["input_tokens"], text["usage"]["input_tokens"])
 
+    def test_small_request_after_larger_request(self):
+        # Running this case alone also exercises growth from a fresh worker.
+        small = {"state": "There is a red object.", "questions": {"q": NOUL}}
+        before = self.predict(small)
+
+        image = "data:image/png;base64," + PNG["data_base64"]
+        large = self.predict({"state": "", "images": [image] * 9, "questions": {"q": NOUL}})
+        small_capacity = ((before["usage"]["input_tokens"] + 64 + 255) // 256) * 256
+        self.assertGreater(large["usage"]["input_tokens"], small_capacity)
+
+        after = self.predict(small)
+        self.assertEqual(before["usage"], after["usage"])
+        self.assertAlmostEqual(before["answers"]["q"]["noul"], after["answers"]["q"]["noul"], delta=1e-5)
+
     def test_invalid_assets_and_native_constraints_do_not_break_worker(self):
         box = {"model": MODEL_NAME, "state": "pic", "assets": {"pic": PNG}, "questions": {"q": {"type": "box"}}}
         truncated = base64.b64decode(PNG["data_base64"])[:-12]
