@@ -67,6 +67,29 @@ llama_memory_hybrid::llama_memory_hybrid(
             : filter_recr
     )) {}
 
+// For full embeddings, keep each complete sequence in one ubatch. Separate KV streams
+// require equal-length sequence blocks in ascending, consecutive ID order.
+static bool can_pack_independent_sequences(const llama_batch_allocr & allocr, uint32_t n_ubatch) {
+    const auto & batch = allocr.get_batch();
+    if (batch.n_tokens < 2 || allocr.get_n_tokens() > n_ubatch || allocr.get_n_used() || allocr.has_spans()) {
+        return false;
+    }
+    const llama_seq_id first = batch.seq_id[0][0];
+    int32_t length = 1;
+    while (length < batch.n_tokens && batch.seq_id[length][0] == first) {
+        ++length;
+    }
+    if (length == batch.n_tokens || batch.n_tokens % length != 0) {
+        return false;
+    }
+    for (int32_t i = 0; i < batch.n_tokens; ++i) {
+        if (batch.n_seq_id[i] != 1 || batch.seq_id[i][0] != first + i/length) {
+            return false;
+        }
+    }
+    return true;
+}
+
 llama_memory_context_ptr llama_memory_hybrid::init_batch(llama_batch_allocr & balloc, uint32_t n_ubatch, bool embd_all) {
     do {
         balloc.split_reset();
@@ -78,8 +101,9 @@ llama_memory_context_ptr llama_memory_hybrid::init_batch(llama_batch_allocr & ba
             llama_ubatch ubatch;
 
             if (embd_all) {
-                // if all tokens are output, split by sequence
-                ubatch = balloc.split_seq(n_ubatch);
+                const bool pack = mem_attn->get_n_stream() > 1 && mem_recr->n_rs_seq == 0 &&
+                                  can_pack_independent_sequences(balloc, n_ubatch);
+                ubatch = pack ? balloc.split_equal(n_ubatch, true, 0) : balloc.split_seq(n_ubatch);
             } else {
                 // Use non-sequential split when KV cache is unified (needed for hellaswag/winogrande/multiple-choice)
                 const bool unified = (mem_attn->get_n_stream() == 1);

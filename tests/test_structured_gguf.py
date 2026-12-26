@@ -37,10 +37,13 @@ class StructuredWorker(unittest.TestCase):
         cls.worker.stdout.close()
         cls.worker.wait(timeout=30)
 
-    def predict(self, request, status=200):
+    def request(self, request):
         self.worker.stdin.write(json.dumps(request) + "\n")
         self.worker.stdin.flush()
-        result = json.loads(self.worker.stdout.readline())
+        return json.loads(self.worker.stdout.readline())
+
+    def predict(self, request, status=200):
+        result = self.request(request)
         self.assertEqual(result.get("status", 200), status, result)
         if status == 200:
             self.assertEqual(result["model"], MODEL_NAME)
@@ -82,6 +85,33 @@ class StructuredWorker(unittest.TestCase):
         self.assertEqual(together["answers"]["s"]["legend"], {"0": score["criteria"][0], "1": "Absent"})
         self.assertEqual(together["answers"]["n"], text["answers"]["n"])
         self.assertGreater(single["usage"]["input_tokens"], text["usage"]["input_tokens"])
+
+    def test_worker_batch_keeps_native_requests_independent(self):
+        blue = (
+            "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFUlEQVR4nGNgYPhPIhrVMKph2GoA"
+            "AJLb/wFh5Z4RAAAAAElFTkSuQmCC"
+        )
+        native = {"state": "", "questions": {"q": NOUL}}
+        red_request = dict(native, images=["data:image/png;base64," + PNG["data_base64"]])
+        blue_request = dict(native, images=["data:image/png;base64," + blue])
+        longer = dict(red_request, state="Answer for this picture only.")
+        structured = {"state": "ref", "questions": {"q": NOUL}, "assets": {"ref": PNG}}
+        inputs = [red_request, blue_request, longer, structured]
+        singles = [self.predict(request) for request in inputs]
+        self.assertEqual(singles[0]["usage"], singles[1]["usage"])
+        self.assertGreater(abs(singles[0]["answers"]["q"]["noul"] - singles[1]["answers"]["q"]["noul"]), 0.1)
+        invalid = {"model": "wrong-model", **native}
+        outputs = self.request([red_request, invalid, blue_request, longer, structured])
+        self.assertEqual(len(outputs), 5)
+        self.assertEqual(outputs[1]["status"], 400)
+        for expected, actual in zip(singles, outputs[:1] + outputs[2:], strict=True):
+            self.assertEqual(expected["usage"], actual["usage"])
+            self.assertAlmostEqual(expected["answers"]["q"]["noul"], actual["answers"]["q"]["noul"], delta=0.02)
+        self.assertEqual(self.predict(red_request), singles[0])
+
+    def test_worker_rejects_out_of_range_batch_sizes(self):
+        self.assertEqual(self.request([])["status"], 400)
+        self.assertEqual(self.request([{}] * 9)["status"], 400)
 
     def test_invalid_assets_and_native_constraints_do_not_break_worker(self):
         box = {"model": MODEL_NAME, "state": "pic", "assets": {"pic": PNG}, "questions": {"q": {"type": "box"}}}

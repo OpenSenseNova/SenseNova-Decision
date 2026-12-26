@@ -192,6 +192,12 @@ Run the launcher from the project root. On the first run it builds the executabl
 
 Without a file argument, the launcher reads the Chinese [default request](../../request.json). Use `-` to read a request from standard input. Results go to standard output. Build logs and errors go to standard error.
 
+## Batch requests with the GGUF worker
+
+Start `./run.sh --worker` (or `.\run.cmd --worker`) and wait for the `{"ready":true}` line. Write one JSON object for a single request, or one JSON array with up to eight request objects on a single line. For an array, the worker returns an array of responses, in the same order. An invalid item has its own error response.
+
+Compatible native `noul` requests with still images and matching token counts can share a single backbone evaluation within the batch token budget. The worker handles other items individually. This interface is available through the GGUF worker's standard input.
+
 ## Save results
 
 **Linux and macOS**

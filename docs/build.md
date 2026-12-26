@@ -192,6 +192,12 @@ $env:SENSENOVA_DECISION_MODEL = "D:\models\model.gguf"
 
 不指定文件时，启动脚本读取中文[默认请求](../request.json)。传入 `-` 时，从标准输入读取请求。推理结果写入标准输出，构建日志和错误信息写入标准错误。
 
+## GGUF Worker 批量请求
+
+执行 `./run.sh --worker`（Windows 用 `.\run.cmd --worker`），等待输出 `{"ready":true}`。每行可传入一个 JSON 请求对象，也可传入由最多八个请求对象组成的数组。传入数组时，Worker 按输入顺序返回响应数组。单个请求无效时，在对应位置返回错误。
+
+当批次在 token 预算内时，包含静态图片且 token 数相同的兼容原生 `noul` 请求可共享一次主干前向。其他请求逐条处理。此接口通过 GGUF Worker 的标准输入调用。
+
 ## 保存推理结果
 
 **Linux 和 macOS**
