@@ -1,0 +1,8 @@
+av>=18,<20
+huggingface-hub>=1.23,<2
+numpy>=1.26
+pillow>=10.1
+safetensors>=0.5
+torch>=2.6,<3
+torchvision>=0.21,<1
+transformers==5.13.1

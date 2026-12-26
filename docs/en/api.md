@@ -22,7 +22,7 @@ Follow the [quick start](../../README.md#quick-start) to prepare the weights and
 .\run.cmd --api
 ```
 
-**Safetensors with the [PyTorch environment](../../README.md#safetensors-inference) active**
+**Safetensors with the [PyTorch environment](../safetensors-quickstart.md) active**
 
 ```sh
 python serve_sensenova_decision.py --safetensors ./models/SenseNova-Decision-4B --port 18777
@@ -214,7 +214,12 @@ Append options to the launch command. To change the port, run `./run.sh --api --
 | `--safetensors` | Unset | Local `model.safetensors` file or its directory. Mutually exclusive with `--model-dir`. |
 | `--device` | `auto` | Safetensors device. Also accepts `cuda`, `mps` or `cpu`. |
 | `--processor-path` | Unset | Local tokenizer and processor directory for Safetensors |
-| `--model-name` | `SenseNova-Decision` | Only the default name is accepted |
+| `--model-name` | `SenseNova-Decision` | Base served model name (`SenseNova-Decision` or `sensenova-decision-4b`; only this single route is exposed unless `--enable-profile-routes` is set) |
+| `--profile` | `raw` | Safetensors default output profile: `raw` (alias: `default`) or `decisive`. Every decision response reports its active profile via `X-SenseNova-Profile`, `X-SenseNova-Profile-Config-Sha256`, and (when `decisive` is active) `X-SenseNova-Noul-Rule` and `X-SenseNova-Box-Confidence-Rule` headers |
+| `--enable-profile-routes` | Unset | When enabled, also expose `<model-name>-raw` and `<model-name>-decisive` locked routes on Safetensors endpoints (JSON `"profile"` fields remain rejected with `400` unless `--allow-request-profile` is also set) |
+| `--cuda-graph` | `auto` | Safetensors CUDA Graph mode (`auto`, `lazy` or `off`; `SENSENOVA_CUDA_GRAPH` overrides this flag when set in the environment); `auto` pre-warms 5 common buckets prior to binding the port |
+| `--no-fast-kernels` | Unset | Disable Safetensors FLA autotuner cache seeding and decoder-layer BF16 prefill fusions (independent of `--cuda-graph`) |
+| `--allow-request-profile` | Unset | Allow per-request `"profile"` field overrides on the base route (conflicts with `-raw` / `-decisive` suffix-locked routes return `400`) |
 | `--media-root` | Unset | By default, paths are relative to the project root and access is limited to `examples/assets/`. When set, both path resolution and access are confined to the specified directory. |
 | `--max-request-mib` | `256` | Maximum body size in MiB before and after gzip or zstd decompression. The same limit applies to the combined image bytes after resolving native references. Structured requests also have a 32 MiB cap. |
 | `--max-inflight` | `64` | Maximum simultaneous requests. A single model process runs inference sequentially. |

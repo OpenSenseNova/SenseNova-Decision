@@ -239,3 +239,142 @@ class ProcessingTests(unittest.TestCase):
                         {field: ["https://example.invalid/"], "questions": {"q": {"type": "noul"}}}
                     )
                 )
+
+    def test_pyav_ffmpeg_error_without_av_error_attribute(self):
+        from sensenova_decision import InputValidationError
+        from sensenova_decision.media import _av_decode_errors, _read_frames
+
+        class FakeFFmpegError(Exception):
+            pass
+
+        class FakeInvalidDataError(FakeFFmpegError, ValueError):
+            pass
+
+        class LegacyAVError(Exception):
+            pass
+
+        pyav19 = SimpleNamespace(error=SimpleNamespace(FFmpegError=FakeFFmpegError))
+        self.assertFalse(hasattr(pyav19, "AVError"))
+        self.assertEqual(_av_decode_errors(pyav19), (FakeFFmpegError,))
+        legacy_av = SimpleNamespace(AVError=LegacyAVError)
+        self.assertEqual(_av_decode_errors(legacy_av), (LegacyAVError,))
+
+        video_cfg = self.head["temporal"]["video_config"]
+        bad_url = "data:video/mp4;base64,YWJj"
+
+        def open_fail(*_a, **_kw):
+            raise FakeInvalidDataError("Invalid data found when processing input")
+
+        with patch.dict("sys.modules", {"av": SimpleNamespace(error=pyav19.error, open=open_fail, time_base=1000000)}):
+            with self.assertRaises(InputValidationError):
+                _read_frames(bad_url, video_cfg, 32)
+
+        class DecodeFailContainer:
+            duration = 2000000
+
+            def __init__(self, fail_on_seek=False):
+                self._fail_on_seek = fail_on_seek
+                self.stream = SimpleNamespace(
+                    duration=2000,
+                    time_base=0.001,
+                    codec_context=SimpleNamespace(width=64, height=64),
+                )
+                self.streams = SimpleNamespace(video=[self.stream])
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+            def decode(self, _stream):
+                if not self._fail_on_seek:
+                    raise FakeInvalidDataError("corrupt packet")
+                yield SimpleNamespace(time=0.0)
+                yield SimpleNamespace(time=1.0)
+
+            def seek(self, *_a, **_kw):
+                raise FakeInvalidDataError("corrupt seek index")
+
+        for fail_seek in (False, True):
+            fake_mod = SimpleNamespace(
+                error=pyav19.error,
+                time_base=1000000,
+                open=lambda *_a, fs=fail_seek, **_kw: DecodeFailContainer(fail_on_seek=fs),
+            )
+            with patch.dict("sys.modules", {"av": fake_mod}):
+                with self.assertRaises(InputValidationError):
+                    _read_frames(bad_url, video_cfg, 32)
+
+        if importlib.util.find_spec("av") is not None:
+            with self.assertRaises(InputValidationError):
+                list(
+                    self.encoder.encode(
+                        {
+                            "state": "q",
+                            "videos": [bad_url],
+                            "questions": {"q": {"type": "temporal_grounding", "instructions": "find"}},
+                        }
+                    )
+                )
+
+    def test_reject_out_of_range_media_aliases_and_malformed_question_types(self):
+        from sensenova_decision import InputValidationError
+
+        img_req = json.loads((EXAMPLES / "image.json").read_text(encoding="utf-8"))
+        one_img = img_req["images"][0]
+
+        valid_with_one = {
+            "state": "inspect <image:1>",
+            "images": [one_img],
+            "questions": {
+                "q": {
+                    "type": "choice",
+                    "instructions": "check <image:1>",
+                    "criteria": {"a": "matches <image:1>", "b": "other"},
+                }
+            },
+        }
+        encoded = dict(self.encoder.encode(valid_with_one))
+        self.assertIn("q", encoded)
+
+        invalid_payloads = [
+            {"state": "compare <image:2>", "images": [], "questions": {"q": {"type": "noul"}}},
+            {"state": "watch <video:2>", "images": [], "questions": {"q": {"type": "noul"}}},
+            {"state": "q", "images": [], "questions": {"q": {"type": "noul", "instructions": "compare <image:2>"}}},
+            {"state": "q", "images": [], "questions": {"q": {"type": "noul", "instructions": "watch <video:2>"}}},
+            {
+                "state": "q",
+                "images": [],
+                "questions": {"q": {"type": "noul", "criteria": {"true": "<image:2>", "false": "no"}}},
+            },
+            {
+                "state": "q",
+                "images": [one_img],
+                "questions": {"q": {"type": "noul", "instructions": "compare <image:2>"}},
+            },
+            {
+                "state": "q",
+                "images": [one_img],
+                "questions": {"q": {"type": "noul", "criteria": {"true": "<image:2>", "false": "no"}}},
+            },
+            {
+                "state": "q",
+                "images": [one_img],
+                "questions": {"q": {"type": "noul", "instructions": "watch <video:1>"}},
+            },
+            {"state": "q", "images": [], "questions": {"q": {"type": ["noul"]}}},
+            {"state": "q", "images": [one_img], "questions": {"q": {"type": ["noul"]}}},
+            {"state": "q", "images": [], "questions": {"q": {"type": 123}}},
+            {"state": "q", "images": [], "questions": {"q": {"type": None}}},
+            {"state": "q", "images": [], "questions": {"q": {"type": "noul", "instructions": 123}}},
+            {"state": "q", "images": [], "questions": {"q": {"type": "noul", "criteria": 123}}},
+            {"state": "q", "images": "x", "questions": {"q": {"type": "noul"}}},
+            {"state": "q", "videos": 123, "questions": {"q": {"type": "noul"}}},
+            {"state": 123, "images": [], "questions": {"q": {"type": "noul"}}},
+            {"state": None, "images": [], "questions": {"q": {"type": "noul"}}},
+        ]
+        for bad in invalid_payloads:
+            with self.subTest(bad=bad):
+                with self.assertRaises(InputValidationError):
+                    list(self.encoder.encode(bad))

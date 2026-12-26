@@ -43,8 +43,8 @@ GGUF、Safetensors 和 HTTP 接口默认支持 `choice`、`score`、`noul` 和 `
 | --- | --- | --- |
 | `choice` | `criteria` 是含 1 至 255 项的对象。描述为 `null` 时使用选项名 | `choice` 为最高概率选项，另有 `probabilities` 和 `confidence` |
 | `score` | `criteria` 是含 1 至 10 个等级的有序数组 | `score` 为期望得分，另有 `confidence`。`legend` 保留原始等级描述，与 `probabilities` 共用从 `"0"` 开始的字符串键 |
-| `noul` | `criteria` 可省略，或仅提供 `"true"`、`"false"` 中的一项，也可同时提供两项 | `noul` 为真概率，无独立置信度 |
-| `box` | 在 `state` 和该题的 `instructions` 中合计引用一次图像，不传 `criteria` | `box` 内含归一化的 `left`、`top`、`right`、`bottom`，另有 `confidence` |
+| `noul` | `criteria` 可省略，或仅提供 `"true"`、`"false"` 中的一项，也可同时提供两项 | 默认 `raw` 配置下 `noul` 为命题为真概率，无独立置信度字段；显式启用 `decisive` 配置时 `noul` 为阈值决策分数，并附带 `raw_noul`（原始为真概率）、`noul_rule`、`threshold`、`tie_breaks_true` 与 `decisive_floor` |
+| `box` | 在 `state` 和该题的 `instructions` 中合计引用一次图像，不传 `criteria` | `box` 内含归一化的 `left`、`top`、`right`、`bottom`；默认 `raw` 配置下另含 `confidence`（预测 IoU，三字段结构）；显式启用 `decisive` 配置时 `confidence` 为 logit 缩放分数，并附带 `raw_confidence`、`confidence_type="logit_scaled_iou"` 与 `confidence_rule="logit_scale_v1"` |
 
 图像放在顶层 `assets` 对象中。以 `{"photo":"p-7ab3"}` 为例，`p-7ab3` 是图片 ID，直接写入字符串值。系统在 `state`、`instructions`、`criteria` 的字符串值内查找 ID，也能匹配句中的 ID，跳过对象键。每张图片都要引用。共享的 `state` 及题目中的每次引用都会占用该题的上下文，重复引用同一张图片也会重复计入。应选用不会与正文重合的 ID。
 
@@ -94,7 +94,7 @@ GGUF、Safetensors 和 HTTP 接口默认支持 `choice`、`score`、`noul` 和 `
 | 是非判断 `noul` | `loaded` | `noul` 约为 0.00019，记录中尚无装车确认 |
 | 等级评分 `score` | `verification` | `score` 约为 1.99983，已复扫新面单并确认收件城市一致 |
 
-`noul` 返回命题为真的概率。可省略 `criteria`，也可使用 `"false"` 和 `"true"` 分别描述否定和肯定条件。
+默认 `raw` 配置下，`noul` 返回命题为真的概率（显式启用 `decisive` 配置时，`noul` 返回阈值决策分数并在 `raw_noul` 中保留原始概率）。可省略 `criteria`，也可使用 `"false"` 和 `"true"` 分别描述否定和肯定条件。
 
 `score` 使用 `criteria` 数组按得分从低到高定义 1 至 10 个等级。`legend` 将从 0 开始的等级编号映射到描述，`probabilities` 给出各等级的概率。本例将发现异常、重新打印、复扫确认分别记为 0、1、2 分，期望得分为 `0 × p(0) + 1 × p(1) + 2 × p(2)`。
 
@@ -174,8 +174,8 @@ python examples\locate.py --video examples\assets\conveyor.mp4 "红色包裹从�
 | --- | --- |
 | 单项选择 | `confidence` 表示最高选项概率相对均匀分布的提升幅度。对于 `n` 个选项，计算公式为 `(p_max − 1/n) / (1 − 1/n)`。 |
 | 等级评分 | `score` 为期望得分。各等级的概率越集中在最可能的等级附近，置信度越高。 |
-| 是非判断 | `noul` 表示命题为真的概率，越接近 0.5 表示越不确定。该任务没有独立的置信度字段。 |
-| 图像定位 | `predicted_iou` 表示模型对预测框与真实框交并比的估计。 |
+| 是非判断 | 默认 `raw` 配置下，`noul` 表示命题为真的概率，越接近 0.5 表示越不确定（无独立置信度字段）。显式启用 `decisive` 配置时，`noul` 为按 `noul_rule` 计算的阈值决策分数，原始概率保留在 `raw_noul`。 |
+| 图像定位 | 默认 `raw` 配置下，`predicted_iou` 表示模型对预测框与真实框交并比的估计（结构化 `box` 以 `confidence` 返回该估计值）。显式启用 `decisive` 配置时，`confidence` 为固定 logit 缩放分数，标签设为 `confidence_type="logit_scaled_iou"`（规则 `confidence_rule="logit_scale_v1"`），原始预测 IoU 保留在 `raw_confidence`。 |
 | 视频时序定位 | `predicted_temporal_iou` 表示模型对预测时间段与真实时间段交并比的估计。 |
 
-原生定位任务通过 `confidence_type` 标识指标，`confidence` 给出估计值。各类任务的数值含义不同，建议使用实际业务场景中的标注数据分别确定决策阈值。
+原生定位任务通过 `confidence_type` 标识指标，`confidence` 给出对应数值。各类任务及不同输出配置下的数值含义不同，概率校准请使用默认 `raw` 输出，业务阈值请结合实际标注数据分别确定。

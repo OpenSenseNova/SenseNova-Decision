@@ -11,6 +11,7 @@ from dataclasses import dataclass
 import torch
 from PIL import Image
 
+from . import InputValidationError
 from .hub import resolve_media
 from .structured import image_reference, is_structured, normalize_request, question_map
 from .media import _source, prepare_images, prepare_video
@@ -29,6 +30,7 @@ ASSISTANT = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
 READOUT = "<|fim_suffix|>"
 IMAGE = "<|vision_start|><|image_pad|><|vision_end|>"
 ALIAS = re.compile(r"<image:(\d+)>")
+VIDEO_ALIAS = re.compile(r"<video:(\d+)>")
 
 
 @dataclass
@@ -42,8 +44,17 @@ class EncodedQuestion:
 
 def _text(value):
     if not isinstance(value, str):
-        value = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        try:
+            value = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        except (TypeError, ValueError) as exc:
+            raise InputValidationError("Invalid JSON content") from exc
     return re.sub(r"<\|[^<>]*?\|>|</?think>", lambda m: "＜" + m[0][1:-1] + "＞", value)
+
+
+def _check_video_aliases(text, video_count):
+    for match in VIDEO_ALIAS.finditer(text):
+        if not 1 <= int(match[1]) <= video_count:
+            raise InputValidationError("Video index outside the supplied videos")
 
 
 def _structured_image(source):
@@ -51,10 +62,12 @@ def _structured_image(source):
     try:
         with _source(source, "image") as stream, Image.open(stream) as image:
             if max(image.size) > 1568:
-                raise ValueError("Structured images must be at most 1568 pixels on each side")
+                raise InputValidationError("Structured images must be at most 1568 pixels on each side")
             return image.copy()
-    except (OSError, SyntaxError, Image.DecompressionBombError) as exc:
-        raise ValueError("Invalid or damaged Structured image asset") from exc
+    except InputValidationError:
+        raise
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError, EOFError) as exc:
+        raise InputValidationError("Invalid or damaged Structured image asset") from exc
 
 
 def _structured_text(value):
@@ -76,7 +89,7 @@ def _image_slots(state, images):
     def slot(match):
         index = int(match[1])
         if not 1 <= index <= len(images):
-            raise ValueError("Image index outside the supplied images")
+            raise InputValidationError("Image index outside the supplied images")
         if index in positions:
             return image_reference(positions[index])
         positions[index] = len(positions) + 1
@@ -90,7 +103,7 @@ def _image_slots(state, images):
     if "<image>" not in state:
         state = "<image>\n" * len(images) + state
     if state.count("<image>") != len(images):
-        raise ValueError("The number of <image> slots must match images")
+        raise InputValidationError("The number of <image> slots must match images")
     return state, [images[i - 1] for i in order], order
 
 
@@ -111,7 +124,7 @@ def _resolve_option_images(state: str, options: dict[str, str]) -> tuple[str, di
         label = f"({key}) {value}"
         start = state.find(label)
         if start < 0 or state.find(label, start + len(label)) >= 0:
-            raise ValueError(f"Ambiguous image reference for {key}")
+            raise InputValidationError(f"Ambiguous image reference for {key}")
 
         # Keep the original label offset even if the key contains a marker.
         first = bisect_left(offsets, start) + 1
@@ -145,7 +158,7 @@ def _check_length(length, task_limit, max_ctx):
                 f"Shorten the input or set SENSENOVA_DECISION_MAX_CTX={length} "
                 f"before loading the model if memory permits (task maximum {task_limit})."
             )
-        raise ValueError(f"Input has {length} tokens, exceeding the limit of {limit}. {hint}")
+        raise InputValidationError(f"Input has {length} tokens, exceeding the limit of {limit}. {hint}")
 
 
 def _expand_image_tokens(ids, token, lengths, limit, max_ctx):
@@ -166,6 +179,8 @@ def _expand_image_tokens(ids, token, lengths, limit, max_ctx):
 
 
 def _criteria(kind, values, limit, minimum=2):
+    if not isinstance(kind, str) or not kind:
+        raise InputValidationError("Question type must be a nonempty string")
     if kind == "score":
         if isinstance(values, list):
             values = {str(i): v for i, v in enumerate(values)}
@@ -174,16 +189,24 @@ def _criteria(kind, values, limit, minimum=2):
             or not minimum <= len(values) <= 10
             or list(values) != [str(i) for i in range(len(values))]
         ):
-            raise ValueError(f"score requires {minimum}..10 ordered levels starting at zero")
+            raise InputValidationError(f"score requires {minimum}..10 ordered levels starting at zero")
+        if any(not isinstance(v, (str, dict, list)) for v in values.values()):
+            raise InputValidationError("Invalid score criteria description")
     elif kind == "noul":
         if values is None or values == {}:
             values = {"true": "Yes", "false": "No"}
         if not isinstance(values, dict) or set(values) != {"true", "false"}:
-            raise ValueError("noul requires true and false criteria")
+            raise InputValidationError("noul requires true and false criteria")
+        if any(v is not None and not isinstance(v, (str, dict, list)) for v in values.values()):
+            raise InputValidationError("Invalid noul criteria description")
     elif kind != "choice":
-        raise ValueError(f"Unknown question type {kind!r}")
+        raise InputValidationError(f"Unknown question type {kind!r}")
     if not isinstance(values, dict) or not minimum <= len(values) <= limit:
-        raise ValueError(f"Expected {minimum}..{limit} options")
+        raise InputValidationError(f"Expected {minimum}..{limit} options")
+    if any(not isinstance(k, str) or not k for k in values):
+        raise InputValidationError("Option keys must be nonempty strings")
+    if any(v is not None and not isinstance(v, (str, dict, list)) for v in values.values()):
+        raise InputValidationError(f"Invalid {kind} criteria description")
     return values
 
 
@@ -236,24 +259,44 @@ class DecisionProcessor:
         return self.tokenizer.encode(prompt, add_special_tokens=False)
 
     def _render(self, question, state, order, video, structured=False):
+        if not isinstance(question, dict):
+            raise InputValidationError("Each question must be an object")
+        kind = question.get("type")
+        if not isinstance(kind, str) or not kind:
+            raise InputValidationError("Question type must be a nonempty string")
+        raw_instructions = question.get("instructions")
+        if raw_instructions is not None and not isinstance(raw_instructions, (str, dict, list)):
+            raise InputValidationError("instructions must be a string, object, array or null")
+
+        def resolve_image_alias(match):
+            try:
+                position = order.index(int(match[1]))
+            except ValueError as exc:
+                raise InputValidationError("Image index outside the supplied images") from exc
+            return image_reference(position + 1)
+
         def reference(value):
             if structured:
                 return _structured_text(value).replace("<image>", IMAGE)
-            return ALIAS.sub(lambda m: image_reference(order.index(int(m[1])) + 1), _text(value))
+            rendered = _text(value)
+            _check_video_aliases(rendered, 1 if video else 0)
+            return ALIAS.sub(resolve_image_alias, rendered)
 
-        kind = question.get("type")
-        query = reference(question.get("instructions", ""))
+        query = reference(raw_instructions if raw_instructions is not None else "")
         if "<image>" in query:
-            raise ValueError("Place image slots in state")
-        if video and question.get("video", 0) != 0:
-            raise ValueError("Only video index 0 is supported")
+            raise InputValidationError("Place image slots in state")
+        if "video" in question and (type(question["video"]) is not int or question["video"] != 0):
+            raise InputValidationError("Only video index 0 is supported")
         options = {}
         if kind in self.markers:
+            if "criteria" in question and question["criteria"] is not None:
+                raise InputValidationError(f"{kind} does not accept criteria")
             if not query.strip():
-                raise ValueError(f"{kind} requires nonempty instructions")
+                raise InputValidationError(f"{kind} requires nonempty instructions")
             if kind == "bbox":
-                if len(order) != 1 or question.get("image", 0) != 0:
-                    raise ValueError("bbox requires one image at index 0")
+                image_index = question.get("image", 0)
+                if len(order) != 1 or type(image_index) is not int or image_index != 0:
+                    raise InputValidationError("bbox requires one image at index 0")
                 system = (
                     "Locate the requested object. Read four normalized xyxy coordinates; "
                     "do not generate explanatory text."
@@ -261,7 +304,7 @@ class DecisionProcessor:
                 user = f"State:\n{state.replace('<image>', IMAGE)}\n\nObject to locate:\n{query}\n"
             else:
                 if not video:
-                    raise ValueError("temporal_grounding requires a video")
+                    raise InputValidationError("temporal_grounding requires a video")
                 system = (
                     "Locate the requested event in the full video. Read normalized "
                     "start and end positions; do not generate explanatory text."
@@ -289,7 +332,16 @@ class DecisionProcessor:
 
     def encode(self, payload):
         """Yield one CPU input per question, sharing identical consecutive image batches."""
+        if not isinstance(payload, dict):
+            raise InputValidationError("Expected a JSON object with state and questions")
+        if payload.keys() & {"audio", "files"}:
+            raise InputValidationError("Unsupported media field")
         structured = is_structured(payload)
+        if not structured and "image" in payload:
+            if "images" in payload:
+                raise InputValidationError("Use image or images separately")
+            payload = {**payload, "images": [payload["image"]]}
+            payload.pop("image", None)
         payload = normalize_request(payload, context_limit=self.max_ctx)
         questions = question_map(payload)
         images, videos = payload.get("images", []), payload.get("videos", [])
@@ -299,9 +351,11 @@ class DecisionProcessor:
             or (images and videos)
             or len(videos) > 1
         ):
-            raise ValueError("Use an array of images or a single video per request")
+            raise InputValidationError("Use an array of images or a single video per request")
         if len(images) > self.max_ctx:
-            raise ValueError("Image count exceeds the context limit")
+            raise InputValidationError("Image count exceeds the context limit")
+        if "state" in payload and not isinstance(payload["state"], (str, dict, list)):
+            raise InputValidationError("state must be a string, object or array")
         if images or videos:
             resolved = resolve_media(payload)
             images, videos = resolved.get("images", []), resolved.get("videos", [])
@@ -309,7 +363,9 @@ class DecisionProcessor:
         if structured:
             state, order = _structured_text(raw), []
         else:
-            state, images, order = _image_slots(_text(raw), images)
+            raw_state = _text(raw)
+            _check_video_aliases(raw_state, len(videos))
+            state, images, order = _image_slots(raw_state, images)
         features, video, duration = {}, "", None
         image_lengths = None  # Reuse grid lengths only while the image batch is unchanged.
         text_limit = min(self.settings["text_max_tokens"], self.model_limit)
@@ -323,8 +379,10 @@ class DecisionProcessor:
             features, video, duration = prepare_video(self.processor.video_processor, videos[0], policy)
 
         for qid, question in questions.items():
+            if not isinstance(qid, str) or not qid:
+                raise InputValidationError("Question IDs must be nonempty strings")
             if not isinstance(question, dict):
-                raise TypeError(f"Question {qid} must be an object")
+                raise InputValidationError(f"Question {qid} must be an object")
             kind = question.get("type")
             if structured:
                 sources = question.get("images", [])

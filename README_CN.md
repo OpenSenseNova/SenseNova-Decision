@@ -56,7 +56,7 @@ git clone --depth 1 https://github.com/OpenSenseNova/SenseNova-Decision.git
 cd SenseNova-Decision
 uv sync --locked --python 3.12
 source .venv/bin/activate
-# 如需登录，运行 hf auth login。
+# 如需登录，运行 hf auth login。下载 model.safetensors（文件大小约 9.1 GB）及 native/* 分词与处理器文件。
 hf download sensenova/SenseNova-Decision-4B \
   --include 'model.safetensors' --include 'native/*' \
   --local-dir ./models/SenseNova-Decision-4B
@@ -64,6 +64,14 @@ python inference.py --model_path ./models/SenseNova-Decision-4B --input examples
 ```
 
 模型会给出四个候选类别的概率。对于这封[示例邮件](examples/email.json)，`answers.category.choice` 应为 `"phishing"`。
+
+<details>
+<summary>可选 CUDA 推理优化与输出配置（<code>raw</code> 与 <code>decisive</code>）</summary>
+
+- **CUDA 推理优化**：在配备匹配 CUDA 编译工具链的 Linux NVIDIA GPU 环境中，可安装可选的 **Flash Linear Attention（FLA，线性注意力扩展）** 与因果卷积算子（`uv sync --locked --python 3.12 --extra cuda`），配合解码层 BF16 Prefill 算子融合与离散分桶 CUDA Graph（`--cuda-graph auto|lazy|off`）降低单题前向开销。显式指定 `--device cpu` 或 `--device mps` 时，SenseNova-Decision 自身运行时（设备解析、执行器建流、FLA 预填、Prefill 融合与 CUDA Graph）均跳过 `torch.cuda` 探测（上游 `transformers` 在全新进程首次导入 `Qwen3_5Model` 时仍可能调用一次 `torch.cuda.is_available()`）；HTTP 执行器的启动超时参数仅约束工作线程与 CUDA 流初始化，不包含模型权重加载总时长。适用条件、启动预热与静态缓冲开销及已验证软硬件组合见 [Safetensors 指南](docs/safetensors-quickstart_CN.md)。
+- **输出配置切换**：Safetensors 默认使用 `raw`，返回模型本版 `torch.float32` 读出的类别概率、**Noul**（二元命题为真概率）及 `predicted_iou` 定位置信度，适用于通用业务与 **Decision Index（DI）** 评测。可选 `decisive`（强阈值输出配置，`--profile decisive`）复用同一份已加载权重，应用固定预设规则（二元阈值规则 `binary_threshold_v1` 将 `(0.199, 0.801)` 中间区间的 Noul 概率映射至 `0.199` 或 `0.801`，框置信度缩放规则 `logit_scale_v1` 以 `a=2.0, b=0.0` 执行固定 logit 空间缩放，同时保留 `raw_noul`、`raw_confidence` 与原检测框坐标）。评测时请标明所选输出配置及配置摘要（SHA-256），并同时报告对应的 `raw` 原始结果。
+
+</details>
 
 <details>
 <summary>C++ 推理（GGUF）· Linux、macOS 和 Windows</summary>
