@@ -397,7 +397,7 @@ struct structured_input {
     }
 };
 
-// Keep the weights resident. Per-request contexts, media and answers stay local to infer().
+// Keep the weights and inference context resident across worker requests.
 struct decision_model {
     common_params params;
     common_init_result_ptr model;
@@ -405,6 +405,8 @@ struct decision_model {
     server_decision_context decision;
     size_t n_ctx_train;
     size_t max_ctx;
+    llama_context_ptr infer_context;
+    size_t ctx_capacity = 0;
 
     decision_model(const char * model_path, const char * vision_path);
     json infer(const json & request, const decision_video_files & local = {});
@@ -483,8 +485,6 @@ json decision_model::infer(const json & request, const decision_video_files & lo
     auto questions = decision.parse_questions(structured ? normalized : request, false, structured);
     decision.attach_video(request, vision.get(), input_options, questions, local);
 
-    llama_context_ptr infer_context;
-    size_t ctx_capacity = 0;
     std::vector<raw_buffer> files;
     const auto state = structured ? normalized.at("state") : decision.prepare_state(decision.parse_state(request, files));
     json answers = json::object();
