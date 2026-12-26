@@ -10,15 +10,13 @@ This guide covers local PyTorch (`model.safetensors`) setup, optional NVIDIA CUD
 
 ## 1. Reproducible Setup and Offline Checkpoint Layout
 
-> - **Preview branch checkout:** Before this preview merges into `main`, clone `--branch feat/fast-inference-and-profiles` and verify `git rev-parse HEAD` against the full commit SHA published in the release or preview note prior to running `uv sync` (omit `--branch feat/fast-inference-and-profiles` once merged into `main`).
-> - If you are installing into an existing virtual environment rather than using `uv.lock`, [`requirements-safetensors.txt`](../requirements-safetensors.txt) lists the equivalent core dependency bounds.
+> If you are installing into an existing virtual environment rather than using `uv.lock`, [`requirements-safetensors.txt`](../requirements-safetensors.txt) lists the equivalent core dependency bounds.
 
 Install the locked Python 3.12 environment from the repository root:
 
 ```bash
-git clone --depth 1 --branch feat/fast-inference-and-profiles https://github.com/OpenSenseNova/SenseNova-Decision.git
+git clone --depth 1 https://github.com/OpenSenseNova/SenseNova-Decision.git
 cd SenseNova-Decision
-git rev-parse HEAD
 uv sync --locked --python 3.12
 source .venv/bin/activate
 ```

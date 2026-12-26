@@ -51,12 +51,9 @@ Download either model and the [shared F16 vision projector](https://huggingface.
 
 This example shows how to detect phishing emails. Run the commands in Bash on Linux or macOS with Git and [uv](docs/en/build.md#install-uv).
 
-> **Preview branch checkout:** While evaluating the runtime optimization and output-profile preview before it merges into `main`, clone `--branch feat/fast-inference-and-profiles` as shown below and verify `git rev-parse HEAD` against the full commit SHA listed in the release or preview note prior to running `uv sync` (omit `--branch feat/fast-inference-and-profiles` for the default `main` branch).
-
 ```bash
-git clone --depth 1 --branch feat/fast-inference-and-profiles https://github.com/OpenSenseNova/SenseNova-Decision.git
+git clone --depth 1 https://github.com/OpenSenseNova/SenseNova-Decision.git
 cd SenseNova-Decision
-git rev-parse HEAD
 uv sync --locked --python 3.12
 source .venv/bin/activate
 # If needed, run hf auth login. Downloads model.safetensors (~9.1 GB file size) and native/* processor files.

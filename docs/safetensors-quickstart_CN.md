@@ -10,15 +10,13 @@
 
 ## 1. 锁定环境安装与离线权重目录清单
 
-> - **预览分支取码说明**：在本预览合入 `main` 前取码验证时，请使用 `--branch feat/fast-inference-and-profiles` 克隆，并在执行 `uv sync` 前运行 `git rev-parse HEAD` 与外部发布或预览说明给出的完整提交 SHA 核对一致（合入 `main` 后可省去 `--branch feat/fast-inference-and-profiles`）。
-> - 若需在已有虚拟环境中按约束表安装基础依赖，可参见 [`requirements-safetensors.txt`](../requirements-safetensors.txt)。
+> 若需在已有虚拟环境中按约束表安装基础依赖，可参见 [`requirements-safetensors.txt`](../requirements-safetensors.txt)。
 
 在项目根目录按 `uv.lock` 创建并同步 Python 3.12 环境：
 
 ```bash
-git clone --depth 1 --branch feat/fast-inference-and-profiles https://github.com/OpenSenseNova/SenseNova-Decision.git
+git clone --depth 1 https://github.com/OpenSenseNova/SenseNova-Decision.git
 cd SenseNova-Decision
-git rev-parse HEAD
 uv sync --locked --python 3.12
 source .venv/bin/activate
 ```

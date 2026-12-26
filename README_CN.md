@@ -51,12 +51,9 @@
 
 下面以钓鱼邮件识别为例。请先安装 Git 和 [uv](docs/build.md#安装-uv)，然后在 Linux 或 macOS 的 Bash 环境中运行以下命令。
 
-> **预览分支取码说明**：在推理加速与输出配置预览分支合入 `main` 前验证时，请按下例使用 `--branch feat/fast-inference-and-profiles` 克隆，并在运行 `uv sync` 前通过 `git rev-parse HEAD` 核对外部发布或预览说明给出的完整提交 SHA（合入默认分支 `main` 后可省去 `--branch feat/fast-inference-and-profiles`）。
-
 ```bash
-git clone --depth 1 --branch feat/fast-inference-and-profiles https://github.com/OpenSenseNova/SenseNova-Decision.git
+git clone --depth 1 https://github.com/OpenSenseNova/SenseNova-Decision.git
 cd SenseNova-Decision
-git rev-parse HEAD
 uv sync --locked --python 3.12
 source .venv/bin/activate
 # 如需登录，运行 hf auth login。下载 model.safetensors（文件大小约 9.1 GB）及 native/* 分词与处理器文件。
