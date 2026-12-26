@@ -217,3 +217,11 @@ PyTorch and GGUF default to the model’s 256K context limit. The usable length 
 - If the input is too long, shorten it or raise the runtime limit within the task and memory constraints.
 - If inference runs out of memory, shorten the text or video or use fewer images. A lower limit rejects large requests earlier without truncating them.
 - If loading the weights fails for lack of memory, free memory or switch devices. A smaller context cannot reduce the size of the weights.
+
+### GGUF context reuse
+
+Each GGUF worker keeps at most one inference context between requests and clears the KV cache and recurrent state before every question. `SENSENOVA_DECISION_MAX_RETAINED_CTX` limits the actual capacity it can keep. The default is **4352 tokens**. When the context is too small, the worker frees it before allocating a larger one. Questions in the same request can share an oversized context. The worker frees it when the request finishes or fails. The model limits and `SENSENOVA_DECISION_MAX_CTX` still apply per question. A lower retention limit can reduce idle memory use, but long inputs still require enough peak memory.
+
+For a new context, the worker adds 64 tokens to the question length, rounds up to a multiple of 256 and caps the requested size at the per-question limit. llama.cpp also rounds the context capacity up to a multiple of 256. With the defaults, a 4096-token question allocates a reusable 4352-token context. Setting the retention limit to 4096 releases that new context after the request. If an existing context already fits the question, the worker can reuse it directly.
+
+For frequent 16K inputs and sufficient memory, run `export SENSENOVA_DECISION_MAX_RETAINED_CTX=16640` in Bash or `$env:SENSENOVA_DECISION_MAX_RETAINED_CTX = "16640"` in PowerShell before startup. Use a positive integer. Unset the variable or leave it empty to restore the default. Restart the worker after changes.

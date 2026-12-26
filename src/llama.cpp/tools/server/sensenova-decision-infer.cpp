@@ -6,7 +6,7 @@
 #include "server-decision.h"
 
 #include <algorithm>
-#include <cctype>
+#include <charconv>
 #include <climits>
 #include <cmath>
 #include <cstdlib>
@@ -22,6 +22,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 static constexpr const char * memory_hint =
@@ -39,23 +40,18 @@ static int default_n_threads() {
     return static_cast<int>(std::max<unsigned int>(1, std::min<unsigned int>(16, count)));
 }
 
-static size_t parse_env_positive_size(const char * name) {
+static size_t parse_env_positive_size(const char * name, size_t fallback = 0) {
     const char * raw = std::getenv(name);
     if (!raw || raw[0] == '\0') {
-        return 0;
+        return fallback;
     }
-    const std::string s(raw);
-    for (unsigned char c : s) {
-        if (!std::isdigit(c)) {
-            throw std::invalid_argument(std::string("invalid ") + name + ": " + s);
-        }
+    const char * end = raw + std::strlen(raw);
+    size_t value = 0;
+    const auto result = std::from_chars(raw, end, value);
+    if (result.ec != std::errc{} || result.ptr != end || value == 0) {
+        throw std::invalid_argument(std::string("invalid ") + name + ": " + raw);
     }
-    char * end = nullptr;
-    const unsigned long long v = std::strtoull(s.c_str(), &end, 10);
-    if (end == s.c_str() || *end != '\0' || v == 0 || v > SIZE_MAX) {
-        throw std::invalid_argument(std::string("invalid ") + name + ": " + s);
-    }
-    return static_cast<size_t>(v);
+    return value;
 }
 
 static int read_vision_stride_from_gguf(const char * path) {
@@ -397,7 +393,7 @@ struct structured_input {
     }
 };
 
-// Keep the weights and inference context resident across worker requests.
+// Keep the weights and at most one bounded inference context across worker requests.
 struct decision_model {
     common_params params;
     common_init_result_ptr model;
@@ -405,14 +401,16 @@ struct decision_model {
     server_decision_context decision;
     size_t n_ctx_train;
     size_t max_ctx;
-    llama_context_ptr infer_context;
-    size_t ctx_capacity = 0;
+    size_t max_retained_ctx;
+    llama_context_ptr retained_context;
 
     decision_model(const char * model_path, const char * vision_path);
     json infer(const json & request, const decision_video_files & local = {});
 };
 
 decision_model::decision_model(const char * model_path, const char * vision_path) try {
+    // A 4096-token question needs 4352 slots after headroom and alignment.
+    max_retained_ctx = parse_env_positive_size("SENSENOVA_DECISION_MAX_RETAINED_CTX", 4352);
     const int n_threads = default_n_threads();
     params.model.path = model_path;
     params.n_gpu_layers = 99;
@@ -489,6 +487,8 @@ json decision_model::infer(const json & request, const decision_video_files & lo
     const auto state = structured ? normalized.at("state") : decision.prepare_state(decision.parse_state(request, files));
     json answers = json::object();
     size_t input_tokens = 0;
+    // Share one context across the questions. An exception drops it with the request.
+    auto context = std::move(retained_context);
     for (const auto & question : questions) {
         if (structured) {
             files.clear();
@@ -512,25 +512,22 @@ json decision_model::infer(const json & request, const decision_video_files & lo
                 "or set SENSENOVA_DECISION_MAX_CTX to at least %zu (model limit %zu) and restart the process.",
                 task.tokens.size(), max_ctx, task.tokens.size(), n_ctx_train));
         }
-        if (!infer_context || task.tokens.size() > ctx_capacity) {
+        if (!context || task.tokens.size() > llama_n_batch(context.get())) {
             const size_t padded = ((task.tokens.size() + 64 + 255) / 256) * 256;
-            ctx_capacity = std::min(max_ctx, std::max<size_t>(256, padded));
-            if (ctx_capacity < task.tokens.size()) {
-                ctx_capacity = task.tokens.size();
-            }
+            const size_t capacity = std::min(max_ctx, padded);
             auto context_params = common_context_params_to_llama(params);
-            context_params.n_ctx = context_params.n_batch = context_params.n_ubatch = ctx_capacity;
-            context_params.n_outputs_max = ctx_capacity;
+            context_params.n_ctx = context_params.n_batch = context_params.n_ubatch = capacity;
+            context_params.n_outputs_max = capacity;
             context_params.n_outputs_max_per_seq = 1;
             context_params.embeddings = true;
-            infer_context.reset();
-            infer_context.reset(llama_init_from_model(model->model(), context_params));
-            if (!infer_context) {
+            context.reset();
+            context.reset(llama_init_from_model(model->model(), context_params));
+            if (!context) {
                 throw inference_memory_error(string_format(
-                    "could not allocate inference context (%zu tokens)", ctx_capacity));
+                    "could not allocate inference context (%zu tokens)", capacity));
             }
         }
-        const auto scores = forward(infer_context.get(), vision.get(), task,
+        const auto scores = forward(context.get(), vision.get(), task,
                                     video ? std::max<size_t>(1, decision.video_config().chunk_frames / 2) : SIZE_MAX);
         answers[question.id] = decision.format_answer(question, {scores}, !files.empty());
         if (structured && question.type == SERVER_DECISION_QUESTION_SCORE) {
@@ -540,6 +537,10 @@ json decision_model::infer(const json & request, const decision_video_files & lo
             }
         }
         input_tokens += task.tokens.size();
+    }
+    // llama.cpp can round n_ctx up even when max_ctx clipped the batch size.
+    if (context && llama_n_ctx(context.get()) <= max_retained_ctx) {
+        retained_context = std::move(context);
     }
     return {{"model", model_name},
             {"answers", answers}, {"usage", {{"input_tokens", input_tokens}, {"output_tokens", 0}}}};
@@ -574,8 +575,9 @@ static void print_usage(std::ostream & os) {
        << "Input: Structured JSON (optional model: SenseNova-Decision) with inline PNG/JPEG assets, or native media JSON.\n\n"
        << "Multiple images share the context budget for each question.\n\n"
        << "Environment variables:\n"
-       << "  SENSENOVA_DECISION_MAX_CTX      Optional per-question token cap (defaults to the model context)\n"
-       << "  SENSENOVA_DECISION_VIDEO_ROOTS  Colon-separated roots for relative cached-frame source videos\n";
+       << "  SENSENOVA_DECISION_MAX_CTX           Optional per-question token cap (defaults to the model context)\n"
+       << "  SENSENOVA_DECISION_MAX_RETAINED_CTX  Max context capacity kept between requests (default 4352 tokens)\n"
+       << "  SENSENOVA_DECISION_VIDEO_ROOTS       Colon-separated roots for relative cached-frame source videos\n";
 }
 
 int main(int argc, char ** argv) {

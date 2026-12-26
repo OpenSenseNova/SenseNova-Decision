@@ -21,3 +21,14 @@ else()
 endif()
 
 add_subdirectory(src/llama.cpp)
+
+# Linux only. Trace ownership and inject recoverable failures without changing the worker.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/gguf-context-probe.cpp")
+    add_executable(gguf-context-probe EXCLUDE_FROM_ALL
+        src/llama.cpp/tools/server/sensenova-decision-infer.cpp tests/gguf-context-probe.cpp)
+    target_include_directories(gguf-context-probe PRIVATE src/llama.cpp/src src/llama.cpp/tools/mtmd)
+    target_compile_features(gguf-context-probe PRIVATE cxx_std_17)
+    target_link_libraries(gguf-context-probe PRIVATE server-context)
+    target_link_options(gguf-context-probe PRIVATE
+        LINKER:--wrap=llama_init_from_model,--wrap=llama_free,--wrap=llama_memory_clear,--wrap=llama_process)
+endif()
