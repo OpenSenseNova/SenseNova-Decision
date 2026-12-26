@@ -106,16 +106,15 @@ static mtmd::batch_ptr encode_media(mtmd_context * vision, const server_tokens &
     return batch;
 }
 
-static std::vector<float> forward(llama_context * ctx, mtmd_context * vision, const server_task & task, size_t max_media_chunks) {
-    llama_memory_clear(llama_get_memory(ctx), true);
-    common_batch batch(ctx);
-    std::vector<mtmd::batch_ptr> media;
-    const size_t width = llama_model_n_embd_inp(llama_get_model(ctx));
+static void append_task(common_batch & batch, mtmd_context * vision, const server_task & task,
+                        llama_seq_id seq_id, size_t width, size_t max_media_chunks,
+                        std::vector<mtmd::batch_ptr> & media) {
+    const size_t first_media = media.size();
     llama_pos position = 0;
 
     for (size_t i = 0; i < task.tokens.size();) {
         if (task.tokens[i] != LLAMA_TOKEN_NULL) {
-            const int row = batch.add(task.tokens[i], position++, 0, true);
+            const int row = batch.add(task.tokens[i], position++, seq_id, true);
             const int span = task.decision.span.empty() ? 0 : task.decision.span[i];
             if (span) {
                 batch.tokens[row].span = span;
@@ -126,7 +125,7 @@ static std::vector<float> forward(llama_context * ctx, mtmd_context * vision, co
         }
 
         const auto * chunk = task.tokens.find_chunk(i).get();
-        float * features = media.empty() ? nullptr : mtmd_batch_get_output_embd(media.back().get(), chunk);
+        float * features = media.size() == first_media ? nullptr : mtmd_batch_get_output_embd(media.back().get(), chunk);
         if (!features) {
             media.push_back(encode_media(vision, task.tokens, i, max_media_chunks));
             features = mtmd_batch_get_output_embd(media.back().get(), chunk);
@@ -136,12 +135,15 @@ static std::vector<float> forward(llama_context * ctx, mtmd_context * vision, co
         for (size_t j = 0; j < count; ++j) {
             const auto p = mtmd_image_tokens_get_decoder_pos(image, position, j);
             const llama_pos axes[] = {llama_pos(p.t), llama_pos(p.y), llama_pos(p.x), llama_pos(p.z)};
-            batch.add_embd({features + j * width, 1, width}, axes, 0, true);
+            batch.add_embd({features + j * width, 1, width}, axes, seq_id, true);
         }
         position += mtmd_input_chunk_get_n_pos(chunk);
         i += count;
     }
 
+}
+
+static void run_batch(llama_context * ctx, common_batch & batch) {
     const int32_t status = llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get());
     if (status == -2 || status == 1) {
         throw std::runtime_error(string_format(
@@ -150,6 +152,14 @@ static std::vector<float> forward(llama_context * ctx, mtmd_context * vision, co
     if (status != 0) {
         throw std::runtime_error("llama_process failed");
     }
+}
+
+static std::vector<float> forward(llama_context * ctx, mtmd_context * vision, const server_task & task, size_t max_media_chunks) {
+    llama_memory_clear(llama_get_memory(ctx), true);
+    common_batch batch(ctx);
+    std::vector<mtmd::batch_ptr> media;
+    append_task(batch, vision, task, 0, llama_model_n_embd_inp(llama_get_model(ctx)), max_media_chunks, media);
+    run_batch(ctx, batch);
     if (task.decision.pooled_classes) {
         const float * logits = llama_get_embeddings_seq(ctx, 0);
         return std::vector<float>(logits, logits + task.decision.pooled_classes);
@@ -408,6 +418,7 @@ struct decision_model {
 
     decision_model(const char * model_path, const char * vision_path);
     json infer(const json & request, const decision_video_files & local = {});
+    json infer_batch(const json & requests);
 };
 
 decision_model::decision_model(const char * model_path, const char * vision_path) try {
@@ -547,22 +558,136 @@ json decision_model::infer(const json & request, const decision_video_files & lo
     throw inference_memory_error("out of memory during inference");
 }
 
-// Each input line yields exactly one JSON response. The HTTP adapter supplies media
-// in memory, so a client cannot invoke the local file callbacks used by the CLI.
+static json request_error(const std::exception & error) {
+    const bool invalid = dynamic_cast<const std::invalid_argument *>(&error) != nullptr ||
+                         dynamic_cast<const common_json_error *>(&error) != nullptr;
+    json result = {{"error", error.what()}, {"status", invalid ? 400 : 500}};
+    if (dynamic_cast<const inference_memory_error *>(&error)) {
+        result["code"] = "out_of_memory";
+    }
+    return result;
+}
+
+json decision_model::infer_batch(const json & requests) {
+    constexpr size_t max_requests = 8;
+    constexpr size_t max_batched_tokens = 4096;
+    if (requests.empty() || requests.size() > max_requests) {
+        throw std::invalid_argument("a worker batch must contain between 1 and 8 requests");
+    }
+
+    struct pending_request {
+        size_t index;
+        server_decision_question question;
+        std::unique_ptr<server_task> task;
+        bool has_media;
+    };
+    std::map<size_t, std::vector<pending_request>> groups;
+    std::vector<json> results(requests.size());
+    const auto run_one = [&](size_t index) {
+        try {
+            results[index] = infer(requests[index]);
+        } catch (const std::exception & error) {
+            results[index] = request_error(error);
+        }
+    };
+    const auto input_options = mtmd_helper_init_opt_default();
+
+    for (size_t index = 0; index < requests.size(); ++index) {
+        const auto & request = requests[index];
+        // Use the existing request path for structured, multimodal-video, and multi-question requests.
+        if (!request.is_object() || !request.contains("state") || !request.contains("images") ||
+                !request.contains("questions") || !request["questions"].is_object() ||
+                request["questions"].size() != 1 || request.size() != 3 + size_t(request.contains("model")) ||
+                (request.contains("model") && request["model"] != "SenseNova-Decision")) {
+            run_one(index);
+            continue;
+        }
+
+        try {
+            auto questions = decision.parse_questions(request, false, false);
+            if (questions.size() != 1 || questions.front().type != SERVER_DECISION_QUESTION_NOUL) {
+                run_one(index);
+                continue;
+            }
+            std::vector<raw_buffer> files;
+            auto state = decision.prepare_state(decision.parse_state(request, files));
+            auto task = std::make_unique<server_task>(SERVER_TASK_TYPE_DECISION);
+            decision.fill_task(state, questions, questions.front(), 0, files, vision.get(), input_options, *task);
+            const size_t length = task->tokens.size();
+            if (length == 0 || length > std::min(max_ctx, n_ctx_train) ||
+                    length > max_batched_tokens / 2 || !task->decision.pooled_classes ||
+                    !task->decision.span.empty()) {
+                run_one(index);
+                continue;
+            }
+            groups[length].push_back({index, std::move(questions.front()), std::move(task), !files.empty()});
+        } catch (const std::exception & error) {
+            results[index] = request_error(error);
+        }
+    }
+
+    // Non-causal attention and recurrent layers each need every token of their sequence in one ubatch.
+    for (auto & [length, group] : groups) {
+        const size_t capacity = ((length + 255) / 256) * 256;
+        const size_t per_batch = max_batched_tokens / capacity;
+        for (size_t begin = 0; begin < group.size(); begin += per_batch) {
+            const size_t count = std::min(per_batch, group.size() - begin);
+            if (count == 1) {
+                run_one(group[begin].index);
+                continue;
+            }
+            try {
+                auto cp = common_context_params_to_llama(params);
+                cp.n_seq_max = count;
+                cp.n_ctx = cp.n_batch = cp.n_ubatch = cp.n_outputs_max = capacity * count;
+                cp.n_outputs_max_per_seq = 1;
+                cp.embeddings = true;
+                cp.kv_unified = false;
+                llama_context_ptr ctx(llama_init_from_model(model->model(), cp));
+                if (!ctx) {
+                    throw inference_memory_error("could not allocate the batch inference context");
+                }
+                common_batch batch(ctx.get());
+                std::vector<mtmd::batch_ptr> media;
+                const size_t width = llama_model_n_embd_inp(model->model());
+                for (size_t seq = 0; seq < count; ++seq) {
+                    append_task(batch, vision.get(), *group[begin + seq].task, seq, width, SIZE_MAX, media);
+                }
+                run_batch(ctx.get(), batch);
+                for (size_t seq = 0; seq < count; ++seq) {
+                    const auto & item = group[begin + seq];
+                    const float * logits = llama_get_embeddings_seq(ctx.get(), seq);
+                    if (!logits) {
+                        throw std::runtime_error("missing batch classification output");
+                    }
+                    std::vector<float> scores(logits, logits + item.task->decision.pooled_classes);
+                    results[item.index] = {
+                        {"model", "SenseNova-Decision"},
+                        {"answers", {{item.question.id, decision.format_answer(item.question, {scores}, item.has_media)}}},
+                        {"usage", {{"input_tokens", length}, {"output_tokens", 0}}},
+                    };
+                }
+            } catch (const std::exception &) {
+                // Preserve per-request errors and allow smaller individual contexts under memory pressure.
+                for (size_t seq = 0; seq < count; ++seq) {
+                    run_one(group[begin + seq].index);
+                }
+            }
+        }
+    }
+    return results;
+}
+
+// Each input line yields one JSON response. Batches return an array in input order.
 static void serve_worker(decision_model & engine) {
     std::cout << R"({"ready":true})" << std::endl;
     std::string line;
     while (std::getline(std::cin, line)) {
         try {
-            std::cout << engine.infer(json::parse(line)).dump() << std::endl;
-        } catch (const std::exception & e) {
-            const bool invalid = dynamic_cast<const std::invalid_argument *>(&e) != nullptr ||
-                                 dynamic_cast<const common_json_error *>(&e) != nullptr;
-            json error = {{"error", e.what()}, {"status", invalid ? 400 : 500}};
-            if (dynamic_cast<const inference_memory_error *>(&e)) {
-                error["code"] = "out_of_memory";
-            }
-            std::cout << error.dump() << std::endl;
+            const auto input = json::parse(line);
+            std::cout << (input.is_array() ? engine.infer_batch(input) : engine.infer(input)).dump() << std::endl;
+        } catch (const std::exception & error) {
+            std::cout << request_error(error).dump() << std::endl;
         }
     }
 }
@@ -572,7 +697,8 @@ static void print_usage(std::ostream & os) {
        << "       sensenova-decision-infer MODEL.gguf --worker\n"
        << "       sensenova-decision-infer --help\n\n"
        << "Input: Structured JSON (optional model: SenseNova-Decision) with inline PNG/JPEG assets, or native media JSON.\n\n"
-       << "Multiple images share the context budget for each question.\n\n"
+       << "Multiple images share the context budget for each question.\n"
+       << "The worker also accepts arrays of up to eight requests and returns one response per item.\n\n"
        << "Environment variables:\n"
        << "  SENSENOVA_DECISION_MAX_CTX      Optional per-question token cap (defaults to the model context)\n"
        << "  SENSENOVA_DECISION_VIDEO_ROOTS  Colon-separated roots for relative cached-frame source videos\n";
