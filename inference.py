@@ -25,8 +25,10 @@ from sensenova_decision.coarse_to_fine import (
     validate_max_forward_passes,
 )
 from sensenova_decision.fast_runtime.constants import (
+    BLOCK_BIDIRECTIONAL_MODES,
     DEFAULT_QUANTIZATION_MODE,
     QUANTIZATION_MODES,
+    resolve_block_bidirectional_mode,
 )
 
 
@@ -52,6 +54,8 @@ class SenseNovaDecisionModel:
         fast_kernels=True,
         cuda_graph=None,
         configured_cuda_graph=None,
+        block_bidirectional="auto",
+        configured_block_bidirectional=None,
         quantization=DEFAULT_QUANTIZATION_MODE,
         configured_quantization=None,
         defer_warmup=False,
@@ -79,6 +83,8 @@ class SenseNovaDecisionModel:
             and fast_kernels is True
             and cuda_graph is None
             and configured_cuda_graph is None
+            and block_bidirectional == "auto"
+            and configured_block_bidirectional is None
             and quantization == DEFAULT_QUANTIZATION_MODE
             and configured_quantization is None
             and not defer_warmup
@@ -102,6 +108,8 @@ class SenseNovaDecisionModel:
                 fast_kernels=fast_kernels,
                 cuda_graph=cuda_graph,
                 configured_cuda_graph=configured_cuda_graph,
+                block_bidirectional=block_bidirectional,
+                configured_block_bidirectional=configured_block_bidirectional,
                 quantization=quantization,
                 configured_quantization=configured_quantization,
                 defer_warmup=defer_warmup,
@@ -151,6 +159,8 @@ def load_model(
     fast_kernels=True,
     cuda_graph=None,
     configured_cuda_graph=None,
+    block_bidirectional="auto",
+    configured_block_bidirectional=None,
     quantization=DEFAULT_QUANTIZATION_MODE,
     configured_quantization=None,
     defer_warmup=False,
@@ -173,6 +183,8 @@ def load_model(
         fast_kernels=fast_kernels,
         cuda_graph=cuda_graph,
         configured_cuda_graph=configured_cuda_graph,
+        block_bidirectional=block_bidirectional,
+        configured_block_bidirectional=configured_block_bidirectional,
         quantization=quantization,
         configured_quantization=configured_quantization,
         defer_warmup=defer_warmup,
@@ -249,11 +261,29 @@ def build_parser():
         help="CUDA Graph capture mode for CLI runs (default: off)",
     )
     parser.add_argument(
+        "--block-bidirectional",
+        "--block_bidirectional",
+        dest="block_bidirectional",
+        default="auto",
+        choices=list(BLOCK_BIDIRECTIONAL_MODES),
+        help=(
+            "Block-bidirectional attention for N>=2 questions sharing a state prefix: "
+            "auto, on, or off (default: auto; SENSENOVA_BLOCK_BIDIRECTIONAL overrides; "
+            "auto stays off on stock unmasked non-causal checkpoints; N=1 always uses "
+            "the native path; forcing 'on' applies shared-KV block-bidirectional attention "
+            "to N>=2 requests)"
+        ),
+    )
+    parser.add_argument(
         "--no-fast-kernels",
         "--no_fast_kernels",
         dest="no_fast_kernels",
         action="store_true",
-        help="Disable FLA autotuner cache seeding and fused BF16 prefill kernels",
+        help=(
+            "Disable FLA autotuner cache seeding, fused BF16 prefill kernels, and "
+            "block-bidirectional attention for N>=2 shared-state questions "
+            "(independent of single-question --cuda-graph)"
+        ),
     )
     parser.add_argument(
         "--quantization",
@@ -299,6 +329,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     explicit_cli_profile = args.profile if getattr(args, "_explicit_profile", False) else None
     try:
+        resolved_bb = resolve_block_bidirectional_mode(args.block_bidirectional)
         cli_max_pixels = validate_image_max_pixels(args.image_max_pixels, allow_none=True)
         cli_max_passes = validate_max_forward_passes(args.max_forward_passes, allow_none=True)
         payload = (
@@ -327,6 +358,8 @@ def main(argv=None):
             profile=args.profile,
             fast_kernels=not args.no_fast_kernels,
             cuda_graph=args.cuda_graph,
+            block_bidirectional=resolved_bb,
+            configured_block_bidirectional=args.block_bidirectional,
             quantization=args.quantization,
             enable_profile_routes=args.enable_profile_routes,
             allow_request_profile=args.allow_request_profile,

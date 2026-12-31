@@ -8,7 +8,7 @@ from torch.nn import functional as F
 from transformers import Qwen3_5Config, Qwen3_5Model
 
 from .calibration import rating_stats as _rating_stats
-from .fast_runtime.constants import iter_module_tree_owners
+from .fast_runtime.constants import iter_module_tree_owners, resolve_attention_config_flags
 from .fast_runtime.fused_ops import sync_fast_prefill
 from .fast_runtime.precision import (
     _autocast_disabled_ctx,
@@ -105,12 +105,28 @@ class DecisionModel(nn.Module):
     def __init__(self, backbone, head):
         super().__init__()
         self._in_managed_cast = False
+        root_dict = backbone if isinstance(backbone, dict) else {}
+        raw_text = root_dict.get("text_config")
+        if raw_text is not None and not isinstance(raw_text, dict):
+            raise ValueError("backbone.text_config must be a mapping")
+        text_dict = raw_text if isinstance(raw_text, dict) else {}
+        attn_flags = resolve_attention_config_flags(root_dict, text_dict, prefix="backbone")
         config = Qwen3_5Config.from_dict(backbone)
         config._attn_implementation = "sdpa"
-        # Each question is a complete sequence. Transformers applies this flag
-        # to text SDPA. DeltaNet retains its recurrent, causal update.
-        config.text_config.is_causal = False
+        # Native SenseNova-Decision-4B uses 24 causal Gated DeltaNet layers and
+        # 8 bidirectional Full-Attention layers (text_config.is_causal=False).
+        if attn_flags["root_has_causal"]:
+            config.is_causal = attn_flags["is_causal"]
+        config.text_config.is_causal = attn_flags["is_causal"]
         config.text_config.use_cache = False
+        if attn_flags["root_has_bb"]:
+            config.block_bidirectional_prefix = attn_flags["root_bb"]
+        if attn_flags["text_has_bb"]:
+            config.text_config.block_bidirectional_prefix = attn_flags["text_bb"]
+        if attn_flags["root_mode"] is not None:
+            config.attention_mode = attn_flags["root_mode"]
+        if attn_flags["text_mode"] is not None:
+            config.text_config.attention_mode = attn_flags["text_mode"]
         self.model = Qwen3_5Model(config)
         install_fp32_final_norm(self.model.language_model)
 
@@ -122,6 +138,7 @@ class DecisionModel(nn.Module):
         self.bbox_confidence_head = ScalarHead(size, bbox["confidence_size"], 4)
         self.temporal_confidence_head = ScalarHead(size, time["confidence_size"], 2)
         self._graph_runner = None
+        self._block_bidir_runner = None
         enforce_fp32_heads(self, include_lm_head=True, verify=False)
 
     def _notify_lifecycle_change(self) -> None:
@@ -136,10 +153,12 @@ class DecisionModel(nn.Module):
             clear_fusion_caches(self)
         seen_runners: set[int] = set()
         candidates = []
-        direct_runner = getattr(self, "_graph_runner", None)
-        if direct_runner is not None:
-            candidates.append(direct_runner)
+        for attr in ("_graph_runner", "_block_bidir_runner"):
+            direct_runner = getattr(self, attr, None)
+            if direct_runner is not None:
+                candidates.append(direct_runner)
         candidates.extend(iter_module_tree_owners(self, "_sensenova_graph_runner_ref"))
+        candidates.extend(iter_module_tree_owners(self, "_sensenova_block_bidir_runner_ref"))
         for runner in candidates:
             rid = id(runner)
             if rid in seen_runners:
@@ -226,25 +245,17 @@ class DecisionModel(nn.Module):
         self._notify_lifecycle_change()
         return result
 
-    def forward(self, question: EncodedQuestion, criteria=None):
-        device = self.lm_head.weight.device
-        inputs = {key: value.to(device) for key, value in question.inputs.items()}
+    def decode_classification_logits(self, question: EncodedQuestion, logits, criteria=None):
+        """Decode precomputed FP32 classification logits for a single question."""
+        return _classification(question.kind, question.keys, logits[: len(question.keys)], criteria)
 
-        runner = getattr(self, "_graph_runner", None)
-        if runner is not None and runner.stats.enabled:
-            readout = runner.forward_readout(inputs, question.positions or None)
-            if not question.positions:
-                logits = fp32_lm_head_logits(readout[0], self.lm_head)[: len(question.keys)]
-                return _classification(question.kind, question.keys, logits, criteria)
-            states = readout
-        else:
-            self.model.rope_deltas = None
-            hidden = self.model(**inputs, use_cache=False, return_dict=True).last_hidden_state[0]
-            if not question.positions:
-                logits = fp32_lm_head_logits(hidden[-1], self.lm_head)[: len(question.keys)]
-                return _classification(question.kind, question.keys, logits, criteria)
-            states = hidden[question.positions].float()
-
+    def decode_readout_states(self, question: EncodedQuestion, readout_states, criteria=None):
+        """Decode normalized readout hidden states into classification or localization output."""
+        if not question.positions:
+            state = readout_states[0] if readout_states.ndim == 2 else readout_states
+            logits = fp32_lm_head_logits(state, self.lm_head)[: len(question.keys)]
+            return self.decode_classification_logits(question, logits, criteria)
+        states = readout_states.float()
         with _autocast_disabled_ctx(states):
             if question.kind == "bbox":
                 values = self.bbox_head(states).float().sigmoid()
@@ -253,3 +264,18 @@ class DecisionModel(nn.Module):
                 values = self.temporal_head(states).float().sigmoid()
                 quality = self.temporal_confidence_head(states).float().sigmoid()
         return _localization(values, quality, question.duration)
+
+    def forward(self, question: EncodedQuestion, criteria=None):
+        device = self.lm_head.weight.device
+        inputs = {key: value.to(device) for key, value in question.inputs.items()}
+
+        runner = getattr(self, "_graph_runner", None)
+        if runner is not None and runner.stats.enabled:
+            readout = runner.forward_readout(inputs, question.positions or None)
+            return self.decode_readout_states(question, readout, criteria)
+
+        self.model.rope_deltas = None
+        hidden = self.model(**inputs, use_cache=False, return_dict=True).last_hidden_state[0]
+        if not question.positions:
+            return self.decode_readout_states(question, hidden[-1], criteria)
+        return self.decode_readout_states(question, hidden[question.positions], criteria)

@@ -107,6 +107,7 @@ def install_fp32_final_norm(language_model: Any, *, device: Any = None) -> bool:
     def _fp32_final_norm_forward(self_norm: Any, x: Any) -> Any:
         return qwen35_rmsnorm_fp32(x, self_norm.weight, float(self_norm.eps), keep_fp32=True)
 
+    _fp32_final_norm_forward._sensenova_managed_forward = True
     final_norm.forward = types.MethodType(_fp32_final_norm_forward, final_norm)
     final_norm._sensenova_keep_fp32_output = True
     return True

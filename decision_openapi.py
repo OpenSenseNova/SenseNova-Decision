@@ -289,6 +289,61 @@ def schemas(
         },
     }
     precision_entry = obj(param_dtype=text, compute_dtype=text, output_dtype=text)
+    block_bidirectional_status = {
+        "type": "object",
+        "description": (
+            "Runtime status and counters for shared-state block-bidirectional attention on "
+            "N>=2 multi-question requests (configured mode, effective mode, active flag, "
+            "activation reason, capability config source, and hit/fallback counters; N=1 "
+            "single-question requests strictly keep the native 24-GDN + 8-Full-Attention path)."
+        ),
+        "properties": {
+            "mode": {"type": "string", "enum": ["off", "auto", "on"]},
+            "configured_mode": {"type": "string", "enum": ["off", "auto", "on"]},
+            "enabled": {"type": "boolean"},
+            "reason": text,
+            "capability_source": text,
+            "checkpoint_is_causal": {"type": "boolean"},
+            "checkpoint_declares_block_bidirectional": {"type": "boolean"},
+            "exact_for_unmasked_bidirectional": {"type": "boolean"},
+            "state_causal": {"type": "boolean"},
+            "question_causal": {"type": "boolean"},
+            "fast_path_calls": count,
+            "fast_path_questions": count,
+            "fallback_calls": count,
+            "fallback_reasons": mapping(count),
+            "cuda_graph_enabled": {"type": "boolean"},
+            "cuda_graph_mode": {"type": "string", "enum": ["off", "lazy", "auto"]},
+            "cuda_graph_disabled_reason": {"type": ["string", "null"]},
+            "cuda_graph_hits": count,
+            "cuda_graph_fallbacks": count,
+            "cuda_graph_captured_buckets": array(array(count, minItems=3, maxItems=3)),
+            "cuda_graph_capture_s": number,
+        },
+        "example": {
+            "mode": "auto",
+            "configured_mode": "auto",
+            "enabled": False,
+            "reason": "auto_unmasked_bidirectional_checkpoint",
+            "capability_source": "builtin_config",
+            "checkpoint_is_causal": False,
+            "checkpoint_declares_block_bidirectional": False,
+            "exact_for_unmasked_bidirectional": False,
+            "state_causal": False,
+            "question_causal": False,
+            "fast_path_calls": 0,
+            "fast_path_questions": 0,
+            "fallback_calls": 0,
+            "fallback_reasons": {},
+            "cuda_graph_enabled": False,
+            "cuda_graph_mode": "off",
+            "cuda_graph_disabled_reason": "auto_unmasked_bidirectional_checkpoint",
+            "cuda_graph_hits": 0,
+            "cuda_graph_fallbacks": 0,
+            "cuda_graph_captured_buckets": [],
+            "cuda_graph_capture_s": 0.0,
+        },
+    }
     health_ok = {
         "type": "object",
         "required": ["status"],
@@ -302,6 +357,7 @@ def schemas(
             "prefill_fusion": {"type": "object"},
             "quantization": {"type": "object"},
             "cuda_graph": {"type": "object"},
+            "block_bidirectional": block_bidirectional_status,
             "fp32_heads": mapping(text),
             "readout_precision": mapping(precision_entry),
             "image_max_pixels": px_budget,

@@ -56,6 +56,8 @@ class _DeterministicPredictorDouble:
         fast_kernels=True,
         cuda_graph="lazy",
         configured_cuda_graph=None,
+        block_bidirectional="auto",
+        configured_block_bidirectional=None,
         quantization="none",
         configured_quantization=None,
         defer_warmup=False,
@@ -83,6 +85,8 @@ class _DeterministicPredictorDouble:
         self.fast_kernels = fast_kernels
         self.cuda_graph_mode = cuda_graph
         self.configured_cuda_graph_mode = configured_cuda_graph or cuda_graph
+        self.block_bidirectional_mode = block_bidirectional
+        self.configured_block_bidirectional_mode = configured_block_bidirectional or block_bidirectional
         self.quantization_mode = quantization
         self.configured_quantization_mode = configured_quantization or quantization
         self.defer_warmup = defer_warmup
@@ -132,6 +136,19 @@ class _DeterministicPredictorDouble:
             "temporal_confidence_head",
             "final_norm",
         )
+        if self.block_bidirectional_mode == "off":
+            bb_enabled = False
+            bb_reason = "disabled_by_mode"
+        elif not self.fast_kernels:
+            bb_enabled = False
+            bb_reason = "fast_kernels_disabled"
+        elif self.block_bidirectional_mode == "on":
+            bb_enabled = True
+            bb_reason = "enabled_opt_in"
+        else:
+            bb_enabled = False
+            bb_reason = "auto_unmasked_bidirectional_checkpoint"
+
         return {
             "default_profile": self.profile,
             "enable_profile_routes": self.enable_profile_routes,
@@ -174,6 +191,29 @@ class _DeterministicPredictorDouble:
                 "captured_buckets": [],
                 "disabled_buckets": [],
                 "total_capture_s": 0.0,
+            },
+            "block_bidirectional": {
+                "mode": self.block_bidirectional_mode,
+                "configured_mode": self.configured_block_bidirectional_mode,
+                "enabled": bb_enabled,
+                "reason": bb_reason,
+                "capability_source": "builtin_config",
+                "checkpoint_is_causal": False,
+                "checkpoint_declares_block_bidirectional": False,
+                "exact_for_unmasked_bidirectional": False,
+                "state_causal": False,
+                "question_causal": False,
+                "fast_path_calls": 0,
+                "fast_path_questions": 0,
+                "fallback_calls": 0,
+                "fallback_reasons": {},
+                "cuda_graph_enabled": False,
+                "cuda_graph_mode": "off",
+                "cuda_graph_disabled_reason": "eager_default" if bb_enabled else bb_reason,
+                "cuda_graph_hits": 0,
+                "cuda_graph_fallbacks": 0,
+                "cuda_graph_captured_buckets": [],
+                "cuda_graph_capture_s": 0.0,
             },
             "fp32_heads": {h: "torch.float32" for h in heads},
             "readout_precision": {h: dict(precision_entry) for h in heads},

@@ -8,6 +8,7 @@ from typing import Any, Sequence
 from .constants import (
     MAX_FUSED_SWIGLU_TOKENS,
     clear_module_tree_owner,
+    is_block_bidir_runner_reserved,
     is_graph_runner_reserved,
     iter_module_tree,
     iter_module_tree_owners,
@@ -333,6 +334,7 @@ def _assert_prefill_mutation_allowed(
     modules = iter_module_tree(tree_roots)
     related_roots: dict[int, Any] = {id(root_model): root_model}
     runners: dict[int, Any] = {}
+    bb_runners: dict[int, Any] = {}
 
     for mod in modules:
         for pred in iter_module_tree_owners(mod, "_sensenova_predictor_ref", recurse=False):
@@ -344,6 +346,10 @@ def _assert_prefill_mutation_allowed(
             )
         for runner in iter_module_tree_owners(mod, "_sensenova_graph_runner_ref", recurse=False):
             runners[id(runner)] = runner
+        for bb_runner in iter_module_tree_owners(
+            mod, "_sensenova_block_bidir_runner_ref", recurse=False
+        ):
+            bb_runners[id(bb_runner)] = bb_runner
         for owner in iter_module_tree_owners(mod, "_sensenova_quant_owner_ref", recurse=False):
             related_roots[id(owner)] = owner
 
@@ -352,6 +358,9 @@ def _assert_prefill_mutation_allowed(
             r = getattr(candidate, "_graph_runner", None) if candidate is not None else None
             if r is not None:
                 runners[id(r)] = r
+            bbr = getattr(candidate, "_block_bidir_runner", None) if candidate is not None else None
+            if bbr is not None:
+                bb_runners[id(bbr)] = bbr
 
     for runner in runners.values():
         if is_graph_runner_reserved(runner):
@@ -359,6 +368,13 @@ def _assert_prefill_mutation_allowed(
                 f"Cannot {action} fast prefill while an active or captured CUDA Graph runner "
                 "owns this model or any shared submodule. Apply prefill optimizations before "
                 "attaching or capturing CUDA Graphs."
+            )
+    for bb_runner in bb_runners.values():
+        if is_block_bidir_runner_reserved(bb_runner):
+            raise RuntimeError(
+                f"Cannot {action} fast prefill while an active BlockBidirectionalRunner "
+                "owns this model or any shared submodule. Close the runner before mutating "
+                "fast prefill hooks."
             )
 
     if fuse_ffn and action == "install":
@@ -431,6 +447,7 @@ def install_fast_prefill(
                     elif _pack_mlp_from_live_weights(mlp, allow_cpu=allow_cpu_for_testing):
                         mlp._sensenova_allow_cpu_pack = bool(allow_cpu_for_testing)
                         mlp._sensenova_orig_mlp_forward = mlp.forward
+                        _packed_swiglu_ffn_forward._sensenova_managed_forward = True
                         mlp.forward = types.MethodType(_packed_swiglu_ffn_forward, mlp)
                         ffn_count += 1
 
@@ -445,6 +462,7 @@ def install_fast_prefill(
                     ):
                         if not hasattr(norm_mod, "_sensenova_orig_rmsnorm_forward"):
                             norm_mod._sensenova_orig_rmsnorm_forward = norm_mod.forward
+                            _fused_decoder_rmsnorm_forward._sensenova_managed_forward = True
                             norm_mod.forward = types.MethodType(_fused_decoder_rmsnorm_forward, norm_mod)
                         norm_count += 1
 

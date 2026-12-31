@@ -47,9 +47,11 @@ from sensenova_decision.coarse_to_fine import (
     validate_max_forward_passes,
 )
 from sensenova_decision.fast_runtime.constants import (
+    BLOCK_BIDIRECTIONAL_MODES,
     DEFAULT_QUANTIZATION_MODE,
     QUANTIZATION_MODES,
     WARMUP_GRAPH_BUCKETS,
+    resolve_block_bidirectional_mode,
     resolve_cuda_graph_mode,
     resolve_quantization_mode,
 )
@@ -562,6 +564,9 @@ class SafetensorsWorker(Backend):
         raw_quant_arg = getattr(args, "quantization", DEFAULT_QUANTIZATION_MODE)
         self.configured_quantization = resolve_quantization_mode(raw_quant_arg, env={})
         self.quantization = resolve_quantization_mode(raw_quant_arg)
+        raw_bb_arg = getattr(args, "block_bidirectional", "auto")
+        self.configured_block_bidirectional = resolve_block_bidirectional_mode(raw_bb_arg, env={})
+        self.block_bidirectional = resolve_block_bidirectional_mode(raw_bb_arg)
         self.fast_kernels = not bool(getattr(args, "no_fast_kernels", False))
         self.enable_profile_routes = bool(getattr(args, "enable_profile_routes", False))
         self.allow_request_profile = bool(getattr(args, "allow_request_profile", False))
@@ -636,6 +641,8 @@ class SafetensorsWorker(Backend):
             fast_kernels=self.fast_kernels,
             cuda_graph=cuda_graph_arg,
             configured_cuda_graph=self.configured_cuda_graph,
+            block_bidirectional=self.block_bidirectional,
+            configured_block_bidirectional=self.configured_block_bidirectional,
             quantization=self.quantization,
             configured_quantization=self.configured_quantization,
             defer_warmup=True,
@@ -662,6 +669,24 @@ class SafetensorsWorker(Backend):
                         self.cuda_graph = str(cg_snap["mode"])
                     if cg_snap.get("configured_mode"):
                         self.configured_cuda_graph = str(cg_snap["configured_mode"])
+            bb_info = snap.get("block_bidirectional")
+            if isinstance(bb_info, dict):
+                summary_line = (
+                    "Block-bidirectional runtime: "
+                    f"configured={bb_info.get('configured_mode', self.configured_block_bidirectional)} "
+                    f"effective={bb_info.get('mode', self.block_bidirectional)} "
+                    f"enabled={bool(bb_info.get('enabled', False))} "
+                    f"reason={bb_info.get('reason', 'unknown')} "
+                    f"source={bb_info.get('capability_source', 'model_config')}."
+                )
+                logger.info("%s", summary_line)
+                print(summary_line, file=sys.stderr, flush=True)
+                if bb_info.get("reason") == "enabled_opt_in":
+                    logger.warning(
+                        "Block-bidirectional attention is forced 'on' for N>=2 multi-question "
+                        "requests on a non-causal checkpoint (state tokens no longer attend to "
+                        "question tokens on Full-Attention layers; N=1 stays on the native path)."
+                    )
         return loaded
 
     def available(self):
@@ -724,6 +749,16 @@ class SafetensorsWorker(Backend):
                 )
             ),
             "cuda_graph": cuda_graph_info,
+            "block_bidirectional": dict(
+                runtime.get(
+                    "block_bidirectional",
+                    {
+                        "mode": self.block_bidirectional,
+                        "configured_mode": self.configured_block_bidirectional,
+                        "enabled": False,
+                    },
+                )
+            ),
             "fp32_heads": dict(runtime.get("fp32_heads", {})),
             "readout_precision": dict(runtime.get("readout_precision", {})),
             "image_max_pixels": runtime.get("image_max_pixels", self.image_max_pixels or DEFAULT_IMAGE_MAX_PIXELS),
@@ -1214,14 +1249,30 @@ def parse_args(argv=None):
         default="auto",
         choices=["auto", "lazy", "off"],
         help=(
-            "Safetensors CUDA Graph mode (default: auto for BF16, pre-warmed before binding the "
-            "HTTP port; defaults to off when quantization is active unless explicitly set)"
+            "Safetensors single-question CUDA Graph mode (default: auto for BF16, pre-warmed "
+            "before binding the HTTP port; defaults to off when quantization is active unless explicitly set)"
+        ),
+    )
+    parser.add_argument(
+        "--block-bidirectional",
+        action=_TrackExplicitAction,
+        default="auto",
+        choices=list(BLOCK_BIDIRECTIONAL_MODES),
+        help=(
+            "Safetensors block-bidirectional attention for N>=2 questions sharing a state prefix: "
+            "auto, on, or off (default: auto; SENSENOVA_BLOCK_BIDIRECTIONAL overrides; "
+            "auto stays off on stock unmasked non-causal checkpoints; N=1 always uses the "
+            "native path; forcing 'on' applies shared-KV block-bidirectional attention to N>=2 requests)"
         ),
     )
     parser.add_argument(
         "--no-fast-kernels",
         action="store_true",
-        help="Disable Safetensors FLA autotuner cache seeding and fused BF16 prefill kernels",
+        help=(
+            "Disable Safetensors FLA autotuner cache seeding, fused BF16 prefill kernels, and "
+            "block-bidirectional attention for N>=2 shared-state questions "
+            "(independent of single-question --cuda-graph)"
+        ),
     )
     parser.add_argument(
         "--quantization",
@@ -1265,6 +1316,7 @@ def parse_args(argv=None):
     args = parser.parse_args(argv)
     explicit_profile = bool(getattr(args, "_explicit_profile", False))
     explicit_cuda_graph = bool(getattr(args, "_explicit_cuda_graph", False))
+    explicit_block_bidirectional = bool(getattr(args, "_explicit_block_bidirectional", False))
     explicit_quantization = bool(getattr(args, "_explicit_quantization", False))
     # A standalone Safetensors snapshot ships without the GGUF launcher.
     if (args.safetensors is None and args.model_dir is None
@@ -1275,6 +1327,7 @@ def parse_args(argv=None):
     if not args.safetensors and (
         explicit_profile
         or explicit_cuda_graph
+        or explicit_block_bidirectional
         or explicit_quantization
         or args.profile != "raw"
         or args.quantization != DEFAULT_QUANTIZATION_MODE
@@ -1287,10 +1340,15 @@ def parse_args(argv=None):
         or args.model_name != MODEL
     ):
         parser.error(
-            "--profile, --enable-profile-routes, --cuda-graph, --no-fast-kernels, --quantization, "
+            "--profile, --enable-profile-routes, --cuda-graph, --block-bidirectional, --no-fast-kernels, --quantization, "
             "--allow-request-profile, --image-max-pixels, --coarse-to-fine, --max-forward-passes "
             "and non-default --model-name require --safetensors"
         )
+    if args.safetensors:
+        try:
+            resolve_block_bidirectional_mode(args.block_bidirectional)
+        except InputValidationError as exc:
+            parser.error(str(exc))
     if args.image_max_pixels is not None:
         try:
             validate_image_max_pixels(args.image_max_pixels)

@@ -10,16 +10,20 @@ import threading
 import time
 from typing import Any, Callable, Mapping, Sequence
 
-from .. import UnrecoverableDeviceError, is_unrecoverable_device_error
+from .. import InputValidationError, UnrecoverableDeviceError, is_unrecoverable_device_error
 from .constants import (
     DEFAULT_GRAPH_BUCKETS,
     WARMUP_GRAPH_BUCKETS,
     build_bucket_mask_and_readout,
     clear_module_tree_owner,
+    extract_attention_config_dict,
     has_expandable_segments,
     is_graph_runner_reserved,
     iter_module_tree_owners,
+    resolve_attention_config_flags,
     resolve_cuda_graph_mode,
+    module_has_hooks_or_override as _module_has_hooks_or_override,
+    safe_cuda_empty_cache as _safe_cuda_empty_cache,
     select_bucket,
     tag_module_tree_owner,
 )
@@ -31,15 +35,41 @@ except ImportError:
 
 logger = logging.getLogger("sensenova_decision")
 
+_SINGLE_GRAPH_ALLOWED_INPUT_KEYS: frozenset[str] = frozenset(
+    {
+        "input_ids",
+        "attention_mask",
+        "pixel_values",
+        "image_grid_thw",
+        "pixel_values_videos",
+        "video_grid_thw",
+        "mm_token_type_ids",
+    }
+)
 
-def _safe_cuda_empty_cache(device: Any) -> None:
-    if torch is None or getattr(device, "type", "") != "cuda":
-        return
+
+def _detect_lm_is_causal(language_model: Any, qwen_model: Any) -> bool | None:
+    root_cfg = getattr(qwen_model, "config", None) if qwen_model is not None else None
+    lm_cfg = getattr(language_model, "config", None) if language_model is not None else None
+    q_text_cfg = getattr(root_cfg, "text_config", None) if root_cfg is not None else None
+    root_map = extract_attention_config_dict(root_cfg)
+    text_map = extract_attention_config_dict(lm_cfg if lm_cfg is not None else q_text_cfg)
+    if lm_cfg is not None and q_text_cfg is not None and lm_cfg is not q_text_cfg:
+        qt_map = extract_attention_config_dict(q_text_cfg)
+        if (
+            "is_causal" in text_map
+            and "is_causal" in qt_map
+            and text_map["is_causal"] != qt_map["is_causal"]
+        ):
+            return None
+        for k, v in qt_map.items():
+            if k not in text_map:
+                text_map[k] = v
     try:
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-    except Exception:
-        pass
+        flags = resolve_attention_config_flags(root_map, text_map)
+    except (ValueError, InputValidationError):
+        return None
+    return bool(flags["is_causal"])
 
 
 @dataclass
@@ -83,6 +113,7 @@ class _GraphBucketSlot:
         device: Any,
         graph_pool: Any,
         use_cuda_graph: bool,
+        is_causal: bool = False,
         graph_factory: Callable[[], Any] | None = None,
     ) -> None:
         self.lm = language_model
@@ -92,6 +123,7 @@ class _GraphBucketSlot:
         self.device = device
         self.graph_pool = graph_pool
         self.use_cuda_graph = bool(use_cuda_graph)
+        self.is_causal = bool(is_causal)
         self._graph_factory = graph_factory
         self.corrupted = False
 
@@ -103,9 +135,20 @@ class _GraphBucketSlot:
         self.static_embeds = torch.zeros(
             (1, self.bucket_len, self.hidden_size), dtype=dtype, device=device
         )
-        self.static_full_mask = torch.ones(
-            (1, 1, 1, self.bucket_len), dtype=torch.bool, device=device
-        )
+        if self.is_causal:
+            self.tril_b = torch.tril(
+                torch.ones((self.bucket_len, self.bucket_len), dtype=torch.bool, device=device)
+            )
+            self.diag_b = torch.eye(self.bucket_len, dtype=torch.bool, device=device)
+            self.static_full_mask = self.tril_b.view(
+                1, 1, self.bucket_len, self.bucket_len
+            ).clone()
+        else:
+            self.tril_b = None
+            self.diag_b = None
+            self.static_full_mask = torch.ones(
+                (1, 1, 1, self.bucket_len), dtype=torch.bool, device=device
+            )
         self.static_readout_idx = torch.zeros((4,), dtype=torch.long, device=device)
         self.static_readout_fp32 = torch.zeros(
             (4, self.hidden_size), dtype=torch.float32, device=device
@@ -125,6 +168,8 @@ class _GraphBucketSlot:
         self.default_pos_4d = None
         self.static_pos_4d = None
         self.static_embeds = None
+        self.tril_b = None
+        self.diag_b = None
         self.static_full_mask = None
         self.static_readout_idx = None
         self.static_readout_fp32 = None
@@ -148,7 +193,12 @@ class _GraphBucketSlot:
             t0 = time.perf_counter()
             self.static_embeds.zero_()
             self.static_pos_4d.copy_(self.default_pos_4d)
-            self.static_full_mask.fill_(True)
+            if self.is_causal and self.tril_b is not None:
+                self.static_full_mask.copy_(
+                    self.tril_b.view(1, 1, self.bucket_len, self.bucket_len)
+                )
+            else:
+                self.static_full_mask.fill_(True)
             self.static_readout_idx.zero_()
 
             if self._graph_factory is not None:
@@ -174,14 +224,26 @@ class _GraphBucketSlot:
                     side_stream.synchronize()
                     caller_stream.wait_stream(side_stream)
                     self.capture_s = time.perf_counter() - t0
-                except BaseException:
+                except BaseException as orig_exc:
+                    fatal_cleanup_exc: BaseException | None = None
                     try:
                         side_stream.synchronize()
-                    except Exception:
-                        pass
+                    except Exception as sync_exc:
+                        if is_unrecoverable_device_error(sync_exc):
+                            fatal_cleanup_exc = (
+                                sync_exc
+                                if isinstance(sync_exc, UnrecoverableDeviceError)
+                                else UnrecoverableDeviceError(str(sync_exc))
+                            )
                     self.graph = None
                     gc.collect()
-                    _safe_cuda_empty_cache(self.device)
+                    try:
+                        _safe_cuda_empty_cache(self.device)
+                    except UnrecoverableDeviceError as cache_exc:
+                        if fatal_cleanup_exc is None:
+                            fatal_cleanup_exc = cache_exc
+                    if fatal_cleanup_exc is not None and not is_unrecoverable_device_error(orig_exc):
+                        raise fatal_cleanup_exc from orig_exc
                     raise
 
     def _validate_staging_inputs(
@@ -284,7 +346,13 @@ class _GraphBucketSlot:
                     self._pos_dirty = False
 
                 valid = self.arange_b < int(seq_len)
-                self.static_full_mask[0, 0, 0].copy_(valid)
+                if self.is_causal and self.tril_b is not None and self.diag_b is not None:
+                    valid_r = valid.view(-1, 1)
+                    valid_c = valid.view(1, -1)
+                    mask_2d = (self.tril_b & valid_r & valid_c) | ((~valid_r) & self.diag_b)
+                    self.static_full_mask[0, 0].copy_(mask_2d)
+                else:
+                    self.static_full_mask[0, 0, 0].copy_(valid)
                 self.static_readout_idx.copy_(
                     torch.tensor(spec["readout_slots"], dtype=torch.long, device=self.device)
                 )
@@ -371,6 +439,7 @@ class BucketedCUDAGraphRunner:
         self.device = None
         self.dtype = None
         self.hidden_size = 0
+        self.is_causal = False
         self.stats = CUDAGraphStats(mode=resolved_mode, configured_mode=resolved_configured)
         self._configure_eligibility_locked(warn_expandable=True)
         if self.qwen_model is not None:
@@ -447,6 +516,13 @@ class BucketedCUDAGraphRunner:
             self.stats.enabled = False
             self.stats.disabled_reason = "missing_embeddings"
             return
+
+        detected_causal = _detect_lm_is_causal(self.language_model, self.qwen_model)
+        if detected_causal is None:
+            self.stats.enabled = False
+            self.stats.disabled_reason = "invalid_is_causal_config"
+            return
+        self.is_causal = detected_causal
 
         self.device = embed_mod.weight.device
         self.dtype = embed_mod.weight.dtype
@@ -550,6 +626,7 @@ class BucketedCUDAGraphRunner:
                 device=self.device,
                 graph_pool=self.graph_pool,
                 use_cuda_graph=use_graph,
+                is_causal=self.is_causal,
                 graph_factory=self._graph_factory,
             )
         except Exception as exc:
@@ -569,6 +646,36 @@ class BucketedCUDAGraphRunner:
         self.stats.total_capture_s += new_slot.capture_s
         return new_slot
 
+    def _has_bypassed_hooks_or_overrides(self) -> bool:
+        lm = self.language_model
+        qm = self.qwen_model
+        for mod in (
+            qm,
+            lm,
+            getattr(lm, "embed_tokens", None),
+            getattr(lm, "norm", None),
+            getattr(lm, "rotary_emb", None),
+            getattr(qm, "visual", None),
+            getattr(qm, "vision_tower", None),
+        ):
+            if _module_has_hooks_or_override(mod):
+                return True
+        layers = getattr(lm, "layers", None) if lm is not None else None
+        if layers is not None:
+            for layer in layers:
+                if _module_has_hooks_or_override(layer):
+                    return True
+                for attr in (
+                    "input_layernorm",
+                    "post_attention_layernorm",
+                    "self_attn",
+                    "linear_attn",
+                    "mlp",
+                ):
+                    if _module_has_hooks_or_override(getattr(layer, attr, None)):
+                        return True
+        return False
+
     def warmup(self, buckets: Sequence[int] = WARMUP_GRAPH_BUCKETS) -> dict[str, Any]:
         """Pre-capture configured buckets (used in ``auto`` mode before binding HTTP port)."""
         with self._lock:
@@ -576,6 +683,8 @@ class BucketedCUDAGraphRunner:
                 raise RuntimeError("BucketedCUDAGraphRunner is closed.")
             self._sync_eligibility_if_drifted_locked()
             if not self.stats.enabled or torch is None:
+                return self.stats.to_dict()
+            if self._has_bypassed_hooks_or_overrides():
                 return self.stats.to_dict()
             with torch.inference_mode():
                 for b in buckets:
@@ -654,6 +763,61 @@ class BucketedCUDAGraphRunner:
             if not self.stats.enabled:
                 return self._eager_readout(inputs, readout_positions)
 
+            if self._has_bypassed_hooks_or_overrides():
+                for slot in list(self._slots.values()):
+                    slot.close()
+                self._slots.clear()
+                self.stats.captured_buckets.clear()
+                self._record_fallback("hooked_or_overridden_module")
+                return self._eager_readout(inputs, readout_positions)
+
+            if any(k not in _SINGLE_GRAPH_ALLOWED_INPUT_KEYS for k in inputs):
+                self._record_fallback("unsupported_input_keys")
+                return self._eager_readout(inputs, readout_positions)
+
+            if not torch.is_tensor(input_ids) or input_ids.dtype not in (
+                torch.int64,
+                torch.int32,
+            ):
+                self._record_fallback("invalid_input_ids_dtype")
+                return self._eager_readout(inputs, readout_positions)
+
+            attn_mask = inputs.get("attention_mask")
+            if attn_mask is not None:
+                valid_mask = (
+                    torch.is_tensor(attn_mask)
+                    and attn_mask.shape == input_ids.shape
+                    and (
+                        bool(attn_mask.all().item())
+                        if attn_mask.dtype == torch.bool
+                        else (
+                            bool(attn_mask.eq(1).all().item())
+                            if attn_mask.dtype
+                            in (torch.int64, torch.int32, torch.int16, torch.int8, torch.uint8)
+                            else False
+                        )
+                    )
+                )
+                if not valid_mask:
+                    self._record_fallback("non_unit_attention_mask")
+                    return self._eager_readout(inputs, readout_positions)
+
+            if (inputs.get("pixel_values") is not None) != (
+                inputs.get("image_grid_thw") is not None
+            ):
+                self._record_fallback("unpaired_image_tensors")
+                return self._eager_readout(inputs, readout_positions)
+
+            mm_types = inputs.get("mm_token_type_ids")
+            if mm_types is not None and (
+                not torch.is_tensor(mm_types)
+                or mm_types.shape != input_ids.shape
+                or mm_types.dtype
+                not in (torch.int64, torch.int32, torch.int16, torch.int8, torch.uint8)
+            ):
+                self._record_fallback("invalid_mm_token_type_ids")
+                return self._eager_readout(inputs, readout_positions)
+
             if batch_size != 1:
                 self._record_fallback("batch_size_gt_1")
                 return self._eager_readout(inputs, readout_positions)
@@ -672,6 +836,9 @@ class BucketedCUDAGraphRunner:
                 return self._eager_readout(inputs, readout_positions)
 
             grad_ctx = torch.no_grad() if torch is not None else nullcontext()
+            prepare_failed = False
+            inputs_embeds = None
+            pos_3d = None
             try:
                 with grad_ctx:
                     inputs_embeds, pos_3d, _ = self._prepare_embeds_and_pos(inputs)
@@ -681,15 +848,20 @@ class BucketedCUDAGraphRunner:
                         raise
                     raise UnrecoverableDeviceError(str(exc)) from exc
                 self._log_bucket_event_once(bucket, "prepare_embeds_failed", exc)
+                prepare_failed = True
+            if prepare_failed:
                 self._record_fallback("prepare_error")
                 return self._eager_readout(inputs, readout_positions)
 
             slot = self._get_or_capture_slot(bucket)
             if slot is None:
+                del inputs_embeds, pos_3d
                 reason = "bucket_disabled" if bucket in self._disabled_buckets else "capture_error"
                 self._record_fallback(reason)
                 return self._eager_readout(inputs, readout_positions)
 
+            staging_failed = False
+            out_count = 0
             try:
                 out_count = slot.prepare(
                     inputs_embeds=inputs_embeds,
@@ -705,9 +877,14 @@ class BucketedCUDAGraphRunner:
                         raise
                     raise UnrecoverableDeviceError(str(exc)) from exc
                 self._log_bucket_event_once(bucket, "slot_staging_failed", exc)
+                staging_failed = True
+            if staging_failed:
+                del inputs_embeds, pos_3d
                 self._record_fallback("prepare_error")
                 return self._eager_readout(inputs, readout_positions)
 
+            replay_failed = False
+            readout_fp32 = None
             try:
                 readout_fp32 = slot.replay(out_count)
             except Exception as exc:
@@ -717,6 +894,9 @@ class BucketedCUDAGraphRunner:
                         raise
                     raise UnrecoverableDeviceError(str(exc)) from exc
                 self._log_bucket_event_once(bucket, "replay_failed", exc)
+                replay_failed = True
+            if replay_failed:
+                del inputs_embeds, pos_3d
                 self._record_fallback("replay_error")
                 return self._eager_readout(inputs, readout_positions)
 

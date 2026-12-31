@@ -217,8 +217,9 @@ print(predict(payload)["answers"]["parcel"]["box"])
 | `--model-name` | `SenseNova-Decision` | 基础服务模型名（`SenseNova-Decision` 或 `sensenova-decision-4b`；未开启 `--enable-profile-routes` 时仅暴露该单一名称） |
 | `--profile` | `raw` | Safetensors 默认输出配置：`raw`（别名 `default`）或 `decisive`（强阈值配置）。每次推理响应通过 HTTP 头 `X-SenseNova-Profile`、`X-SenseNova-Profile-Config-Sha256`（以及 `decisive` 生效时的 `X-SenseNova-Noul-Rule` 和 `X-SenseNova-Box-Confidence-Rule`）标识本次实际执行的配置 |
 | `--enable-profile-routes` | 未设置 | 显式开启后，在 Safetensors 模式下额外暴露 `<model-name>-raw` 与 `<model-name>-decisive` 锁定路由名（未同时开启 `--allow-request-profile` 时，请求体携带 `"profile"` 仍返回 `400`） |
-| `--cuda-graph` | `auto` | Safetensors CUDA Graph 模式（`auto`、`lazy` 或 `off`，若设置了环境变量 `SENSENOVA_CUDA_GRAPH` 则以环境变量为准）；`auto` 在绑定端口前预热 5 个常用分桶 |
-| `--no-fast-kernels` | 未设置 | 禁用 Safetensors FLA 调优缓存预填与解码层 BF16 Prefill 融合算子（不影响 `--cuda-graph`） |
+| `--cuda-graph` | `auto` | Safetensors 单题 CUDA Graph 模式（`auto`、`lazy` 或 `off`，若设置了环境变量 `SENSENOVA_CUDA_GRAPH` 则以环境变量为准）；`auto` 在绑定端口前预热 5 个常用单题一维分桶，量化生效时默认 `off` |
+| `--block-bidirectional` | `auto` | Safetensors 共享状态的多问题（`N >= 2`）分块双向注意力模式（`auto`、`on` 或 `off`，`SENSENOVA_BLOCK_BIDIRECTIONAL` 优先级最高）；标准非因果权重在 `auto` 下保持关闭，`N = 1` 单问始终走原生 24 层 GDN 因果 + 8 层 Full-Attention 全双向路径；强制 `on` 时仅对 `N >= 2` 共享前缀多问启用 Shared-KV 分块双向（默认 Eager，避免 32 GiB GPU 三维图池 OOM），生效状态见 `/health` 的 `block_bidirectional` |
+| `--no-fast-kernels` | 未设置 | 禁用 Safetensors FLA 调优缓存预填、解码层 BF16 Prefill 融合算子与共享状态多问题分块双向注意力（不影响单题 `--cuda-graph`） |
 | `--allow-request-profile` | 未设置 | 允许客户端在 Safetensors 请求体中传入 `"profile"` 覆盖基础模型名的默认配置（与 `-raw` / `-decisive` 后缀锁定路由冲突时返回 `400`） |
 | `--image-max-pixels` | `1638400` | Safetensors 默认图像像素上限（默认沿用权重或内置 `1638400` / `1.64M`，可选高分辨率最高 `3276800` / `3.28M`）；也可在单个 JSON 请求中传入 `"image_max_pixels"` 覆盖 |
 | `--coarse-to-fine` | 未设置 | 在 Safetensors 模式下默认启用全图优先两阶段 Coarse-to-Fine 定位细化（仅作用于单图 `bbox` / `box` 问题）；也可按请求传入 `"coarse_to_fine": true`、配置对象（省略 `enabled` 时默认启用）或 `false` / `{"enabled": false}` 显式关闭 |

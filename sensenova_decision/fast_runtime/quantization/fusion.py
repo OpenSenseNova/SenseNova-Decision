@@ -23,6 +23,7 @@ import weakref
 from ..constants import (
     MAX_FUSED_SWIGLU_TOKENS,
     clear_module_tree_owner,
+    is_block_bidir_runner_reserved,
     is_graph_runner_active_or_captured,
     is_graph_runner_reserved,
     iter_module_tree,
@@ -317,6 +318,9 @@ def _fused_mlp_forward(self_mlp: Any, x: Any) -> Any:
     return down(apply_fused_swiglu(gu, width))
 
 
+_fused_mlp_forward._sensenova_managed_forward = True
+
+
 def _resolve_decoder_layers(root_model: Any) -> list[Any]:
     for cand in (
         getattr(getattr(root_model, "model", None), "language_model", None),
@@ -397,10 +401,11 @@ def _collect_runtime_ownership(
     root_model: Any,
     *,
     extra_nodes: Sequence[Any] = (),
-) -> tuple[list[Any], list[Any], list[Any]]:
-    """Collect related root models, attached graph runners, and active Predictors for a module tree."""
+) -> tuple[list[Any], list[Any], list[Any], list[Any]]:
+    """Collect related root models, attached graph runners, block-bidir runners, and active Predictors."""
     related_roots: dict[int, Any] = {id(root_model): root_model}
     related_runners: dict[int, Any] = {}
+    related_bb_runners: dict[int, Any] = {}
     active_predictors: dict[int, Any] = {}
 
     def _add_root(obj: Any) -> None:
@@ -411,6 +416,10 @@ def _collect_runtime_ownership(
         if runner is not None and id(runner) not in related_runners:
             related_runners[id(runner)] = runner
 
+    def _add_bb_runner(runner: Any) -> None:
+        if runner is not None and id(runner) not in related_bb_runners:
+            related_bb_runners[id(runner)] = runner
+
     tree_roots = [root_model, *extra_nodes] if extra_nodes else root_model
     for mod in iter_module_tree(tree_roots):
         for pred in iter_module_tree_owners(mod, "_sensenova_predictor_ref", recurse=False):
@@ -418,6 +427,7 @@ def _collect_runtime_ownership(
                 active_predictors[id(pred)] = pred
                 _add_root(getattr(pred, "model", None))
                 _add_runner(getattr(pred, "graph_runner", None))
+                _add_bb_runner(getattr(pred, "block_bidirectional_runner", None))
         for prefill_owner in iter_module_tree_owners(
             mod, "_sensenova_prefill_owner_ref", recurse=False
         ):
@@ -426,23 +436,25 @@ def _collect_runtime_ownership(
             _add_root(quant_owner)
         for runner in iter_module_tree_owners(mod, "_sensenova_graph_runner_ref", recurse=False):
             _add_runner(runner)
+        for bb_runner in iter_module_tree_owners(
+            mod, "_sensenova_block_bidir_runner_ref", recurse=False
+        ):
+            _add_bb_runner(bb_runner)
 
     for obj in list(related_roots.values()):
         _add_runner(getattr(obj, "_graph_runner", None))
+        _add_bb_runner(getattr(obj, "_block_bidir_runner", None))
         inner = getattr(obj, "model", None)
         if inner is not None and inner is not obj:
             _add_runner(getattr(inner, "_graph_runner", None))
+            _add_bb_runner(getattr(inner, "_block_bidir_runner", None))
 
     return (
         list(related_roots.values()),
         list(related_runners.values()),
+        list(related_bb_runners.values()),
         list(active_predictors.values()),
     )
-
-
-def _has_active_or_captured_graph_runner(root_model: Any) -> bool:
-    _, runners, _ = _collect_runtime_ownership(root_model)
-    return any(is_graph_runner_reserved(runner) for runner in runners)
 
 
 def _has_existing_quantization_or_fusion(
@@ -481,7 +493,7 @@ def assert_model_ready_for_quantization(
     """Fail closed before any in-place mutation if prefill, CUDA Graphs, quantization, or Predictor owns the tree."""
     layers = _resolve_decoder_layers(root_model)
     all_extra = (*extra_nodes, *layers) if (extra_nodes or layers) else ()
-    related_roots, related_runners, active_predictors = _collect_runtime_ownership(
+    related_roots, related_runners, related_bb_runners, active_predictors = _collect_runtime_ownership(
         root_model,
         extra_nodes=all_extra,
     )
@@ -509,6 +521,11 @@ def assert_model_ready_for_quantization(
         raise RuntimeError(
             "Quantization cannot be applied to a model or submodule owned by an active Predictor. "
             "Pass quantization=... to load_model()/Predictor() at initialization instead."
+        )
+    if any(is_block_bidir_runner_reserved(runner) for runner in related_bb_runners):
+        raise RuntimeError(
+            "Quantization must be applied at model initialization before attaching or capturing "
+            "BlockBidirectionalRunner. Pass quantization=... to load_model()/Predictor() instead."
         )
 
 

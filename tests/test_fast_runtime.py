@@ -78,6 +78,25 @@ def _build_small_decision_model():
     }
     torch.manual_seed(7)
     model = DecisionModel(backbone, head)
+    try:
+        from transformers.models.qwen3_5.modeling_qwen3_5 import (
+            Qwen3_5RMSNormGated,
+            torch_chunk_gated_delta_rule,
+        )
+    except ImportError:
+        Qwen3_5RMSNormGated = None
+        torch_chunk_gated_delta_rule = None
+    if torch_chunk_gated_delta_rule is not None:
+        for layer in getattr(model.model.language_model, "layers", ()) or ():
+            la = getattr(layer, "linear_attn", None)
+            if la is not None and not la.conv1d.weight.is_cuda:
+                la.causal_conv1d_fn = None
+                la.causal_conv1d_update = None
+                la.chunk_gated_delta_rule = torch_chunk_gated_delta_rule
+                if Qwen3_5RMSNormGated is not None and type(la.norm).__module__.startswith("fla."):
+                    py_norm = Qwen3_5RMSNormGated(la.head_v_dim, eps=la.norm.eps)
+                    py_norm.weight.data.copy_(la.norm.weight.data)
+                    la.norm = py_norm
     model.eval()
     return model
 
@@ -519,6 +538,268 @@ class FLAAutotunerCacheTests(unittest.TestCase):
         self.assertEqual(res_hom["selected_specs"], 12)
         self.assertEqual(res_hom["seeded_cache_keys"], 13)
         self.assertEqual(sum(len(t.cache) for t in tuners_hom.values()), 13)
+
+
+    def test_triton_driver_smem_fallback_for_device_properties_without_smem_attr(self):
+        from contextlib import nullcontext
+        import importlib.metadata as importlib_metadata
+        import sensenova_decision.fast_runtime.fla_cache as fla_mod
+
+        def _make_fake_cuda_no_smem(*, caps=((9, 0),), count: int | None = None):
+            n_dev = len(caps) if count is None else count
+
+            class _FakeCuda:
+                @staticmethod
+                def is_available():
+                    return True
+
+                @staticmethod
+                def device_count():
+                    return n_dev
+
+                @staticmethod
+                def current_device():
+                    return 0
+
+                @staticmethod
+                def device(_idx):
+                    return nullcontext()
+
+                @staticmethod
+                def get_device_capability(idx):
+                    return caps[idx]
+
+                @staticmethod
+                def get_device_properties(idx):
+                    major, minor = caps[idx]
+                    return types.SimpleNamespace(
+                        name="NVIDIA H100 80GB HBM3" if major >= 9 else "NVIDIA A100-SXM4-80GB",
+                        major=major,
+                        minor=minor,
+                        total_memory=85520809984,
+                        multi_processor_count=132,
+                    )
+
+            return types.SimpleNamespace(cuda=_FakeCuda)
+
+        def _make_fake_triton(smem_by_idx, *, raises: bool = False):
+            def _get_props(idx: int):
+                if raises:
+                    raise RuntimeError("triton driver query failed")
+                return {"max_shared_mem": smem_by_idx[idx]}
+
+            return types.SimpleNamespace(
+                runtime=types.SimpleNamespace(
+                    driver=types.SimpleNamespace(
+                        active=types.SimpleNamespace(
+                            utils=types.SimpleNamespace(get_device_properties=_get_props)
+                        )
+                    )
+                )
+            )
+
+        unconfigure_fla_kernels()
+        modules_h100, tuners_h100 = self._make_independent_fla_modules()
+        with (
+            patch.object(fla_mod, "torch", _make_fake_cuda_no_smem(caps=((9, 0),))),
+            patch.object(fla_mod, "triton", _make_fake_triton({0: 232448})),
+        ):
+            res_h100 = configure_fla_kernels(
+                device="cuda:0",
+                module_loader=modules_h100.__getitem__,
+                lease_id="h100-triton-fallback",
+            )
+        self.assertTrue(res_h100["configured"])
+        self.assertEqual(res_h100["selected_specs"], 12)
+        self.assertEqual(res_h100["seeded_cache_keys"], 13)
+        self.assertEqual(res_h100["max_shared_mem_bytes"], 232448)
+        self.assertEqual(sum(len(t.cache) for t in tuners_h100.values()), 13)
+
+        unconfigure_fla_kernels()
+        modules_a100, tuners_a100 = self._make_independent_fla_modules()
+        with (
+            patch.object(fla_mod, "torch", _make_fake_cuda_no_smem(caps=((8, 0),))),
+            patch.object(fla_mod, "triton", _make_fake_triton({0: 166912})),
+        ):
+            res_a100 = configure_fla_kernels(
+                device="cuda:0",
+                module_loader=modules_a100.__getitem__,
+            )
+        self.assertFalse(res_a100["configured"])
+        self.assertEqual(res_a100["reason"], "deferred_to_autotune_low_smem")
+        self.assertEqual(res_a100["max_shared_mem_bytes"], 166912)
+        for tuner in tuners_a100.values():
+            self.assertEqual(tuner.cache, {})
+
+        unconfigure_fla_kernels()
+        modules_het, tuners_het = self._make_independent_fla_modules()
+        with (
+            patch.object(fla_mod, "torch", _make_fake_cuda_no_smem(caps=((9, 0), (8, 0)))),
+            patch.object(fla_mod, "triton", _make_fake_triton({0: 232448, 1: 166912})),
+        ):
+            res_het = configure_fla_kernels(
+                device="cuda:0",
+                module_loader=modules_het.__getitem__,
+            )
+        self.assertFalse(res_het["configured"])
+        self.assertEqual(res_het["reason"], "heterogeneous_cuda_devices")
+        for tuner in tuners_het.values():
+            self.assertEqual(tuner.cache, {})
+
+        for triton_mock in (
+            _make_fake_triton({0: 0}),
+            _make_fake_triton({0: 232448}, raises=True),
+            None,
+        ):
+            unconfigure_fla_kernels()
+            modules_bad, tuners_bad = self._make_independent_fla_modules()
+            with (
+                patch.object(fla_mod, "torch", _make_fake_cuda_no_smem(caps=((9, 0),))),
+                patch.object(fla_mod, "triton", triton_mock),
+            ):
+                res_bad = configure_fla_kernels(
+                    device="cuda:0",
+                    module_loader=modules_bad.__getitem__,
+                )
+            self.assertFalse(res_bad["configured"])
+            self.assertEqual(res_bad["reason"], "unknown_cuda_device_properties")
+            for tuner in tuners_bad.values():
+                self.assertEqual(tuner.cache, {})
+
+        unconfigure_fla_kernels()
+        explicit_zero_props = types.SimpleNamespace(shared_memory_per_block_optin=0)
+        with patch.object(fla_mod, "triton", _make_fake_triton({0: 232448})):
+            self.assertIsNone(fla_mod._extract_positive_smem(explicit_zero_props, 0))
+
+        def _fake_meta_version(name: str) -> str:
+            if name == "fla-core":
+                return "0.4.2"
+            raise importlib_metadata.PackageNotFoundError(name)
+
+        with patch.object(importlib_metadata, "version", side_effect=_fake_meta_version):
+            self.assertEqual(
+                fla_mod._pkg_version("fla-core", "flash-linear-attention", mod_name="fla"),
+                "0.4.2",
+            )
+
+    def test_fla_uuid_failure_rolls_back_cache_keys_and_preserves_existing_lease(self):
+        import sensenova_decision.fast_runtime.fla_cache as fla_mod
+
+        unconfigure_fla_kernels()
+        modules_empty, tuners_empty = self._make_independent_fla_modules()
+        with patch.object(fla_mod.uuid, "uuid4", side_effect=OSError("entropy exhausted")):
+            with self.assertRaisesRegex(OSError, "entropy exhausted"):
+                configure_fla_kernels(
+                    device="cuda:0",
+                    device_capability=(9, 0),
+                    max_shared_mem_bytes=232448,
+                    fla_version="0.4.2",
+                    triton_version="3.2.0",
+                    module_loader=modules_empty.__getitem__,
+                    lease_id=None,
+                )
+        self.assertEqual(sum(len(t.cache) for t in tuners_empty.values()), 0)
+        self.assertEqual(len(fla_mod._OWNED_FLA_KEYS), 0)
+        self.assertEqual(len(fla_mod._ACTIVE_FLA_LEASES), 0)
+
+        modules_live, tuners_live = self._make_independent_fla_modules()
+        ok = configure_fla_kernels(
+            device="cuda:0",
+            device_capability=(9, 0),
+            max_shared_mem_bytes=232448,
+            fla_version="0.4.2",
+            triton_version="3.2.0",
+            module_loader=modules_live.__getitem__,
+            lease_id="existing-lease",
+        )
+        self.assertTrue(ok["configured"])
+        self.assertEqual(ok["seeded_cache_keys"], 13)
+        live_owned_before = len(fla_mod._OWNED_FLA_KEYS)
+        with patch.object(fla_mod.uuid, "uuid4", side_effect=OSError("entropy exhausted")):
+            with self.assertRaisesRegex(OSError, "entropy exhausted"):
+                configure_fla_kernels(
+                    device="cuda:0",
+                    device_capability=(9, 0),
+                    max_shared_mem_bytes=232448,
+                    fla_version="0.4.2",
+                    triton_version="3.2.0",
+                    module_loader=modules_empty.__getitem__,
+                    lease_id=None,
+                )
+        self.assertEqual(sum(len(t.cache) for t in tuners_empty.values()), 0)
+        self.assertEqual(sum(len(t.cache) for t in tuners_live.values()), 13)
+        self.assertEqual(len(fla_mod._OWNED_FLA_KEYS), live_owned_before)
+        self.assertEqual(set(fla_mod._ACTIVE_FLA_LEASES), {"existing-lease"})
+        fla_mod.release_fla_lease("existing-lease")
+        self.assertEqual(sum(len(t.cache) for t in tuners_live.values()), 0)
+        self.assertEqual(len(fla_mod._ACTIVE_FLA_LEASES), 0)
+
+    def test_fla_mid_seeding_rollback_and_strict_num_ctas(self):
+        import sensenova_decision.fast_runtime.fla_cache as fla_mod
+
+        unconfigure_fla_kernels()
+        modules_no_ctas, tuners_no_ctas = self._make_independent_fla_modules()
+        for tuner in tuners_no_ctas.values():
+            for cfg in tuner.configs:
+                if hasattr(cfg, "num_ctas"):
+                    delattr(cfg, "num_ctas")
+        res_no_ctas = configure_fla_kernels(
+            device="cuda:0",
+            device_capability=(9, 0),
+            max_shared_mem_bytes=232448,
+            fla_version="0.4.2",
+            triton_version="3.2.0",
+            module_loader=modules_no_ctas.__getitem__,
+            lease_id="no-ctas",
+        )
+        self.assertFalse(res_no_ctas["configured"])
+        self.assertEqual(res_no_ctas["seeded_cache_keys"], 0)
+        self.assertEqual(sum(len(t.cache) for t in tuners_no_ctas.values()), 0)
+
+        for fail_idx in (0, 3, len(FLA_8_KERNEL_SPECS) - 1):
+            with self.subTest(fail_idx=fail_idx):
+                unconfigure_fla_kernels()
+                modules, tuners = self._make_independent_fla_modules()
+                ext_sentinel = object()
+                first_spec = FLA_8_KERNEL_SPECS[0]
+                ext_tuner = tuners[(first_spec.module_path, first_spec.kernel_attr)]
+                ext_key = ("external", "entry")
+                ext_tuner.cache[ext_key] = ext_sentinel
+
+                target_spec = FLA_8_KERNEL_SPECS[fail_idx]
+                target_tuner = tuners[(target_spec.module_path, target_spec.kernel_attr)]
+
+                class _ExplodingConfig:
+                    num_warps = 4
+                    num_stages = 2
+                    num_ctas = 1
+
+                    @property
+                    def kwargs(self):
+                        raise RuntimeError("injected mid-seeding kwargs failure")
+
+                target_tuner.configs = [_ExplodingConfig()]
+                with self.assertRaisesRegex(RuntimeError, "injected mid-seeding kwargs failure"):
+                    configure_fla_kernels(
+                        device="cuda:0",
+                        device_capability=(9, 0),
+                        max_shared_mem_bytes=232448,
+                        fla_version="0.4.2",
+                        triton_version="3.2.0",
+                        module_loader=modules.__getitem__,
+                        lease_id=f"fail-{fail_idx}",
+                    )
+                self.assertEqual(len(fla_mod._OWNED_FLA_KEYS), 0)
+                self.assertEqual(len(fla_mod._ACTIVE_FLA_LEASES), 0)
+                self.assertIs(ext_tuner.cache.get(ext_key), ext_sentinel)
+                for (mp, ka), t in tuners.items():
+                    expected_keys = (
+                        {ext_key}
+                        if (mp, ka) == (first_spec.module_path, first_spec.kernel_attr)
+                        else set()
+                    )
+                    self.assertEqual(set(t.cache.keys()), expected_keys)
+        unconfigure_fla_kernels()
 
 
 @unittest.skipUnless(HAS_TORCH and HAS_TRANSFORMERS, "Requires PyTorch and Transformers")

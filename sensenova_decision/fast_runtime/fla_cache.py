@@ -9,6 +9,7 @@ import importlib.metadata
 import importlib.util
 import logging
 import threading
+import types
 from typing import Any, Callable
 import uuid
 
@@ -251,8 +252,8 @@ def _version_matches_prefix(version: str | None, prefixes: tuple[str, ...]) -> b
     return any(cleaned.startswith(pref) for pref in prefixes)
 
 
-def _pkg_version(dist_name: str, mod_name: str) -> str | None:
-    for candidate in (dist_name, mod_name):
+def _pkg_version(*dist_names: str, mod_name: str) -> str | None:
+    for candidate in (*dist_names, mod_name):
         try:
             return importlib.metadata.version(candidate)
         except importlib.metadata.PackageNotFoundError:
@@ -282,8 +283,8 @@ def probe_linear_attention_fast_path(
                 "causal_conv1d_version": None,
             }
 
-    fla_ver = _pkg_version("flash-linear-attention", "fla") or _pkg_version("fla-core", "fla")
-    conv_ver = _pkg_version("causal-conv1d", "causal_conv1d")
+    fla_ver = _pkg_version("fla-core", "flash-linear-attention", mod_name="fla")
+    conv_ver = _pkg_version("causal-conv1d", mod_name="causal_conv1d")
     info: dict[str, Any] = {
         "fast_path_ready": False,
         "reason": "unprobed",
@@ -360,11 +361,37 @@ def _parse_capability_pair(raw_cap: Any) -> tuple[int, int] | None:
     return (major, minor)
 
 
-def _extract_positive_smem(props: Any) -> int | None:
-    raw_smem = getattr(props, "shared_memory_per_block_optin", None)
-    if raw_smem is None:
-        raw_smem = getattr(props, "max_shared_memory_per_block", None)
-    return _safe_positive_int(raw_smem)
+def _query_triton_max_shared_mem(device_index: int) -> int | None:
+    if triton is None:
+        return None
+    try:
+        driver = getattr(getattr(triton, "runtime", None), "driver", None)
+        if driver is None and isinstance(triton, types.ModuleType):
+            driver = importlib.import_module("triton.runtime.driver")
+        active = getattr(driver, "active", None)
+        utils = getattr(active, "utils", None)
+        get_props = getattr(utils, "get_device_properties", None)
+        if not callable(get_props):
+            return None
+        info = get_props(int(device_index))
+        if isinstance(info, dict):
+            return _safe_positive_int(info.get("max_shared_mem"))
+    except Exception:
+        return None
+    return None
+
+
+def _extract_positive_smem(props: Any, device_index: int | None = None) -> int | None:
+    saw_attr = False
+    for attr in ("shared_memory_per_block_optin", "max_shared_memory_per_block"):
+        if hasattr(props, attr):
+            raw_smem = getattr(props, attr)
+            if raw_smem is not None:
+                return _safe_positive_int(raw_smem)
+            saw_attr = True
+    if not saw_attr and device_index is not None:
+        return _query_triton_max_shared_mem(device_index)
+    return None
 
 
 def is_high_smem_capability(
@@ -448,7 +475,7 @@ def _classify_visible_cuda_devices() -> str:
             if cap is None:
                 return "unknown"
             props = torch.cuda.get_device_properties(idx)
-            smem = _extract_positive_smem(props)
+            smem = _extract_positive_smem(props, idx)
             if smem is None:
                 return "unknown"
             tiers.add((cap, smem >= HIGH_SMEM_MIN_BYTES))
@@ -501,10 +528,10 @@ def configure_fla_kernels(
         eff_fla_ver = (
             fla_version
             if fla_version is not None
-            else (_pkg_version("fla-core", "fla") or _pkg_version("flash-linear-attention", "fla"))
+            else _pkg_version("fla-core", "flash-linear-attention", mod_name="fla")
         )
         eff_triton_ver = (
-            triton_version if triton_version is not None else _pkg_version("triton", "triton")
+            triton_version if triton_version is not None else _pkg_version("triton", mod_name="triton")
         )
         loader = importlib.import_module
         if autotuner_cls is None and triton is not None:
@@ -556,7 +583,7 @@ def configure_fla_kernels(
                 smem_bytes = (
                     _safe_positive_int(max_shared_mem_bytes)
                     if max_shared_mem_bytes is not None
-                    else _extract_positive_smem(torch.cuda.get_device_properties(idx))
+                    else _extract_positive_smem(torch.cuda.get_device_properties(idx), idx)
                 )
         except Exception:
             cap = None
@@ -606,90 +633,109 @@ def configure_fla_kernels(
                 high_smem_arch=False,
             )
 
-        with cuda_ctx:
-            for spec in FLA_8_KERNEL_SPECS:
-                try:
-                    mod = loader(spec.module_path)
-                except Exception as exc:
-                    skipped[spec.kernel_attr] = f"missing_module:{type(exc).__name__}"
-                    continue
-
-                raw_obj = getattr(mod, spec.kernel_attr, None)
-                if raw_obj is None:
-                    skipped[spec.kernel_attr] = "missing_kernel"
-                    continue
-
-                tuner = _unwrap_autotuner(raw_obj, autotuner_cls)
-                if tuner is None or not isinstance(getattr(tuner, "cache", None), dict):
-                    skipped[spec.kernel_attr] = "not_autotuner"
-                    continue
-
-                configs = getattr(tuner, "configs", None)
-                if not isinstance(configs, (list, tuple)) or not configs:
-                    skipped[spec.kernel_attr] = "empty_configs"
-                    continue
-
-                tuner_keys = getattr(tuner, "keys", None)
-                if not isinstance(tuner_keys, (list, tuple)) or not tuner_keys:
-                    skipped[spec.kernel_attr] = "unverified_autotune_keys"
-                    continue
-                actual_keys = tuple(str(k) for k in tuner_keys)
-                if actual_keys != spec.expected_tuner_keys:
-                    skipped[spec.kernel_attr] = "autotune_key_signature_mismatch"
-                    continue
-
-                matches = [
-                    c
-                    for c in configs
-                    if getattr(c, "kwargs", None) == spec.kwargs
-                    and (
-                        _safe_positive_int(getattr(c, "num_warps", None)),
-                        _safe_positive_int(getattr(c, "num_stages", None)),
-                        _safe_positive_int(getattr(c, "num_ctas", 1)),
-                    )
-                    == (spec.num_warps, spec.num_stages, 1)
-                ]
-                if not matches:
-                    skipped.setdefault(spec.kernel_attr, "config_not_in_autotuner")
-                    continue
-                chosen = matches[0]
-
-                candidate_keys = [tuple(spec.cache_key)]
-                if spec.kernel_attr == "merge_16x16_to_64x64_inverse_kernel":
-                    candidate_keys.append(tuple(spec.cache_key[:3]))
-
-                owned_any_for_spec = False
-                for ckey in candidate_keys:
-                    owner_id = (id(tuner), ckey)
-                    if owner_id in _OWNED_FLA_KEYS:
-                        _, prev_seeded_cfg = _OWNED_FLA_KEYS[owner_id]
-                        if ckey not in tuner.cache or tuner.cache.get(ckey) is not prev_seeded_cfg:
-                            del _OWNED_FLA_KEYS[owner_id]
-                            if ckey in tuner.cache:
-                                continue
-                        else:
-                            owned_any_for_spec = True
-                            seeded_cache_keys += 1
-                            continue
-                    elif ckey in tuner.cache:
+        newly_written: list[tuple[tuple[int, tuple[Any, ...]], Any, tuple[Any, ...], Any]] = []
+        active_lease: str | None = None
+        try:
+            candidate_lease = str(lease_id) if lease_id else uuid.uuid4().hex
+            with cuda_ctx:
+                for spec in FLA_8_KERNEL_SPECS:
+                    try:
+                        mod = loader(spec.module_path)
+                    except Exception as exc:
+                        skipped[spec.kernel_attr] = f"missing_module:{type(exc).__name__}"
                         continue
 
-                    tuner.cache[ckey] = chosen
-                    _OWNED_FLA_KEYS[owner_id] = (tuner, chosen)
-                    owned_any_for_spec = True
-                    seeded_cache_keys += 1
+                    raw_obj = getattr(mod, spec.kernel_attr, None)
+                    if raw_obj is None:
+                        skipped[spec.kernel_attr] = "missing_kernel"
+                        continue
 
-                if owned_any_for_spec:
-                    pinned_kernels.add(spec.kernel_attr)
-                    selected_specs += 1
-                else:
-                    skipped.setdefault(spec.kernel_attr, "already_cached_externally")
+                    tuner = _unwrap_autotuner(raw_obj, autotuner_cls)
+                    if tuner is None or not isinstance(getattr(tuner, "cache", None), dict):
+                        skipped[spec.kernel_attr] = "not_autotuner"
+                        continue
 
-        active_lease: str | None = None
-        if selected_specs > 0:
-            _ACTIVE_SEEDED_TIER = current_tier
-            active_lease = str(lease_id) if lease_id else uuid.uuid4().hex
-            _ACTIVE_FLA_LEASES.add(active_lease)
+                    configs = getattr(tuner, "configs", None)
+                    if not isinstance(configs, (list, tuple)) or not configs:
+                        skipped[spec.kernel_attr] = "empty_configs"
+                        continue
+
+                    tuner_keys = getattr(tuner, "keys", None)
+                    if not isinstance(tuner_keys, (list, tuple)) or not tuner_keys:
+                        skipped[spec.kernel_attr] = "unverified_autotune_keys"
+                        continue
+                    actual_keys = tuple(str(k) for k in tuner_keys)
+                    if actual_keys != spec.expected_tuner_keys:
+                        skipped[spec.kernel_attr] = "autotune_key_signature_mismatch"
+                        continue
+
+                    matches = [
+                        c
+                        for c in configs
+                        if getattr(c, "kwargs", None) == spec.kwargs
+                        and (
+                            _safe_positive_int(getattr(c, "num_warps", None)),
+                            _safe_positive_int(getattr(c, "num_stages", None)),
+                            _safe_positive_int(getattr(c, "num_ctas", None)),
+                        )
+                        == (spec.num_warps, spec.num_stages, 1)
+                    ]
+                    if not matches:
+                        skipped.setdefault(spec.kernel_attr, "config_not_in_autotuner")
+                        continue
+                    chosen = matches[0]
+
+                    candidate_keys = [tuple(spec.cache_key)]
+                    if spec.kernel_attr == "merge_16x16_to_64x64_inverse_kernel":
+                        candidate_keys.append(tuple(spec.cache_key[:3]))
+
+                    owned_any_for_spec = False
+                    for ckey in candidate_keys:
+                        owner_id = (id(tuner), ckey)
+                        if owner_id in _OWNED_FLA_KEYS:
+                            _, prev_seeded_cfg = _OWNED_FLA_KEYS[owner_id]
+                            if ckey not in tuner.cache or tuner.cache.get(ckey) is not prev_seeded_cfg:
+                                del _OWNED_FLA_KEYS[owner_id]
+                                if ckey in tuner.cache:
+                                    continue
+                            else:
+                                owned_any_for_spec = True
+                                seeded_cache_keys += 1
+                                continue
+                        elif ckey in tuner.cache:
+                            continue
+
+                        tuner.cache[ckey] = chosen
+                        _OWNED_FLA_KEYS[owner_id] = (tuner, chosen)
+                        newly_written.append((owner_id, tuner, ckey, chosen))
+                        owned_any_for_spec = True
+                        seeded_cache_keys += 1
+
+                    if owned_any_for_spec:
+                        pinned_kernels.add(spec.kernel_attr)
+                        selected_specs += 1
+                    else:
+                        skipped.setdefault(spec.kernel_attr, "already_cached_externally")
+
+            if selected_specs > 0:
+                _ACTIVE_SEEDED_TIER = current_tier
+                active_lease = candidate_lease
+                _ACTIVE_FLA_LEASES.add(active_lease)
+        except BaseException:
+            if active_lease is not None:
+                _ACTIVE_FLA_LEASES.discard(active_lease)
+            for owner_id, tuner, ckey, chosen in reversed(newly_written):
+                try:
+                    if isinstance(getattr(tuner, "cache", None), dict) and tuner.cache.get(ckey) is chosen:
+                        del tuner.cache[ckey]
+                except Exception:
+                    pass
+                prev = _OWNED_FLA_KEYS.get(owner_id)
+                if prev is not None and prev[0] is tuner and prev[1] is chosen:
+                    del _OWNED_FLA_KEYS[owner_id]
+            if not _ACTIVE_FLA_LEASES:
+                _ACTIVE_SEEDED_TIER = None
+            raise
 
         active_lease_count = len(_ACTIVE_FLA_LEASES)
 

@@ -8,9 +8,49 @@ import os
 from typing import Any, Mapping, Sequence
 import weakref
 
+from .. import InputValidationError, UnrecoverableDeviceError, is_unrecoverable_device_error
+
 DEFAULT_GRAPH_BUCKETS: tuple[int, ...] = (192, 256, 384, 512, 768, 1024, 1536, 2048, 3072, 4096)
 WARMUP_GRAPH_BUCKETS: tuple[int, ...] = (256, 512, 1024, 2048, 4096)
+DEFAULT_BLOCK_BIDIR_PREFIX_BUCKETS: tuple[int, ...] = (
+    128,
+    256,
+    384,
+    512,
+    768,
+    1024,
+    1536,
+    2048,
+    3072,
+    4096,
+)
+DEFAULT_BLOCK_BIDIR_QUESTION_BUCKETS: tuple[int, ...] = (4, 8, 16, 32)
+DEFAULT_BLOCK_BIDIR_SUFFIX_BUCKETS: tuple[int, ...] = (
+    16,
+    32,
+    48,
+    64,
+    72,
+    80,
+    96,
+    128,
+    192,
+    256,
+    384,
+    512,
+)
+# Conservative 3D graph pool caps to avoid private graph pool OOM on 32 GiB GPUs
+# under heterogeneous multi-question workloads (where eager execution is also faster
+# on long states due to zero 3D bucket padding).
+DEFAULT_BLOCK_BIDIR_MAX_CACHED_GRAPHS: int = 2
+DEFAULT_BLOCK_BIDIR_MAX_GRAPH_TOTAL_TOKENS: int = 4096
+DEFAULT_BLOCK_BIDIR_MIN_FREE_VRAM_BYTES: int = 4 * 1024 * 1024 * 1024
+DEFAULT_BLOCK_BIDIR_MAX_EAGER_SUFFIX_TOKENS: int = 16384
+DEFAULT_BLOCK_BIDIR_MAX_EAGER_MASK_BYTES: int = 64 * 1024 * 1024
+DEFAULT_BLOCK_BIDIR_MAX_EAGER_KV_BYTES: int = 1024 * 1024 * 1024
+DEFAULT_BLOCK_BIDIR_MAX_EAGER_PAD_RATIO: float = 4.0
 CUDA_GRAPH_MODES: tuple[str, ...] = ("off", "lazy", "auto")
+BLOCK_BIDIRECTIONAL_MODES: tuple[str, ...] = ("off", "auto", "on")
 QUANTIZATION_MODES: tuple[str, ...] = ("none", "auto", "nvfp4_fp8down", "nvfp4", "fp8")
 DEFAULT_QUANTIZATION_MODE: str = "none"
 MAX_FUSED_SWIGLU_TOKENS: int = 32768
@@ -38,6 +78,62 @@ def resolve_cuda_graph_mode(
     if lowered not in CUDA_GRAPH_MODES:
         raise ValueError(
             f"Invalid cuda_graph mode {selected!r}; expected one of: {', '.join(CUDA_GRAPH_MODES)}"
+        )
+    return lowered
+
+
+def resolve_block_bidirectional_mode(
+    mode: str | None = "auto",
+    *,
+    env: Mapping[str, str] | None = None,
+) -> str:
+    """Resolve ``block_bidirectional`` mode (``'off'``, ``'auto'``, ``'on'``), honoring ``SENSENOVA_BLOCK_BIDIRECTIONAL``."""
+    environ = os.environ if env is None else env
+    raw_override = environ.get("SENSENOVA_BLOCK_BIDIRECTIONAL")
+    if raw_override is not None and raw_override.strip():
+        selected: Any = raw_override.strip()
+    elif mode is None:
+        selected = "auto"
+    elif isinstance(mode, bool) or not isinstance(mode, str):
+        raise InputValidationError(
+            f"Invalid block_bidirectional mode {mode!r}; expected one of: {', '.join(BLOCK_BIDIRECTIONAL_MODES)}"
+        )
+    else:
+        selected = mode.strip()
+    lowered = selected.lower()
+    if lowered not in BLOCK_BIDIRECTIONAL_MODES:
+        raise InputValidationError(
+            f"Invalid block_bidirectional mode {selected!r}; expected one of: {', '.join(BLOCK_BIDIRECTIONAL_MODES)}"
+        )
+    return lowered
+
+
+def resolve_block_bidirectional_cuda_graph_mode(
+    mode: str | None = "off",
+    *,
+    env: Mapping[str, str] | None = None,
+) -> str:
+    """Resolve opt-in 3D CUDA Graph mode for multi-question block-bidirectional execution.
+
+    Defaults to ``'off'`` (eager) for 32 GiB GPU memory safety and zero 3D bucket padding.
+    Honors ``SENSENOVA_BLOCK_BIDIR_CUDA_GRAPH`` when explicitly set.
+    """
+    environ = os.environ if env is None else env
+    raw_override = environ.get("SENSENOVA_BLOCK_BIDIR_CUDA_GRAPH")
+    if raw_override is not None and raw_override.strip():
+        selected: Any = raw_override.strip()
+    elif mode is None:
+        selected = "off"
+    elif isinstance(mode, bool) or not isinstance(mode, str):
+        raise InputValidationError(
+            f"Invalid block_bidirectional cuda_graph mode {mode!r}; expected one of: {', '.join(CUDA_GRAPH_MODES)}"
+        )
+    else:
+        selected = mode.strip()
+    lowered = selected.lower()
+    if lowered not in CUDA_GRAPH_MODES:
+        raise InputValidationError(
+            f"Invalid block_bidirectional cuda_graph mode {selected!r}; expected one of: {', '.join(CUDA_GRAPH_MODES)}"
         )
     return lowered
 
@@ -73,6 +169,125 @@ def has_expandable_segments(env: Mapping[str, str] | None = None) -> bool:
     return False
 
 
+def parse_strict_bool(value: Any, field_name: str, *, default: bool = False) -> bool:
+    """Validate an optional strict boolean value, rejecting strings and integers."""
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    raise InputValidationError(f"{field_name} must be a boolean, got {value!r}")
+
+
+def extract_attention_config_dict(cfg: Any) -> dict[str, Any]:
+    """Extract explicitly declared attention config fields from a dict or config object."""
+    if cfg is None:
+        return {}
+    keys = ("is_causal", "block_bidirectional_prefix", "attention_mode")
+    if isinstance(cfg, Mapping):
+        return {k: cfg[k] for k in keys if k in cfg}
+    raw_dict = getattr(cfg, "__dict__", None)
+    out: dict[str, Any] = {}
+    for key in keys:
+        if isinstance(raw_dict, Mapping) and key in raw_dict:
+            out[key] = raw_dict[key]
+        elif hasattr(cfg, key):
+            val = getattr(cfg, key)
+            if val is not None:
+                out[key] = val
+    return out
+
+
+def resolve_attention_config_flags(
+    root_cfg: Mapping[str, Any] | None,
+    text_cfg: Mapping[str, Any] | None,
+    *,
+    prefix: str = "",
+) -> dict[str, Any]:
+    """Validate and merge root/text_config attention flags, rejecting explicit nulls and conflicts."""
+    root_map = root_cfg if isinstance(root_cfg, Mapping) else {}
+    text_map = text_cfg if isinstance(text_cfg, Mapping) else {}
+    pfx = f"{prefix}." if prefix else ""
+
+    def _read_bool(src: Mapping[str, Any], key: str, label: str) -> tuple[bool, bool]:
+        if key not in src:
+            return False, False
+        val = src[key]
+        if not isinstance(val, bool):
+            raise InputValidationError(f"{label} must be a boolean, got {val!r}")
+        return True, val
+
+    def _read_mode(src: Mapping[str, Any], key: str, label: str) -> tuple[bool, str | None]:
+        if key not in src:
+            return False, None
+        val = src[key]
+        if not isinstance(val, str) or not val.strip():
+            raise InputValidationError(f"{label} must be a nonempty string, got {val!r}")
+        return True, val.strip()
+
+    root_has_causal, root_causal = _read_bool(root_map, "is_causal", f"{pfx}is_causal")
+    text_has_causal, text_causal = _read_bool(text_map, "is_causal", f"{pfx}text_config.is_causal")
+    root_has_bb, root_bb = _read_bool(
+        root_map, "block_bidirectional_prefix", f"{pfx}block_bidirectional_prefix"
+    )
+    text_has_bb, text_bb = _read_bool(
+        text_map, "block_bidirectional_prefix", f"{pfx}text_config.block_bidirectional_prefix"
+    )
+    root_has_mode, root_mode = _read_mode(root_map, "attention_mode", f"{pfx}attention_mode")
+    text_has_mode, text_mode = _read_mode(
+        text_map, "attention_mode", f"{pfx}text_config.attention_mode"
+    )
+
+    if root_has_causal and text_has_causal and root_causal != text_causal:
+        raise ValueError(
+            "Conflicting attention configuration: root and text_config disagree on is_causal"
+        )
+    has_causal = root_has_causal or text_has_causal
+    is_causal = text_causal if text_has_causal else (root_causal if root_has_causal else False)
+
+    root_mode_bb = (root_mode.lower() == "block_bidirectional") if root_has_mode and root_mode else None
+    text_mode_bb = (text_mode.lower() == "block_bidirectional") if text_has_mode and text_mode else None
+    if root_has_bb and root_mode_bb is not None and root_bb != root_mode_bb:
+        raise ValueError(
+            "Conflicting attention configuration: root block_bidirectional_prefix "
+            "disagrees with root attention_mode"
+        )
+    if text_has_bb and text_mode_bb is not None and text_bb != text_mode_bb:
+        raise ValueError(
+            "Conflicting attention configuration: text_config.block_bidirectional_prefix "
+            "disagrees with text_config.attention_mode"
+        )
+    root_bb_state = root_bb if root_has_bb else root_mode_bb
+    text_bb_state = text_bb if text_has_bb else text_mode_bb
+    if root_bb_state is not None and text_bb_state is not None and root_bb_state != text_bb_state:
+        raise ValueError(
+            "Conflicting attention configuration: root and text_config disagree on "
+            "block_bidirectional setting"
+        )
+    declares_bb = bool(text_bb_state if text_bb_state is not None else root_bb_state)
+    if is_causal and declares_bb:
+        raise ValueError(
+            "Conflicting attention configuration: is_causal=True cannot be combined with "
+            "block_bidirectional_prefix or attention_mode='block_bidirectional'"
+        )
+
+    return {
+        "has_causal": has_causal,
+        "root_has_causal": root_has_causal,
+        "is_causal": is_causal,
+        "declares_bb": declares_bb,
+        "declares_block_bidirectional": declares_bb,
+        "root_has_bb": root_has_bb,
+        "root_bb": root_bb,
+        "text_has_bb": text_has_bb,
+        "text_bb": text_bb,
+        "root_mode": root_mode,
+        "text_mode": text_mode,
+        "found_any": any(
+            (root_has_causal, text_has_causal, root_has_bb, text_has_bb, root_has_mode, text_has_mode)
+        ),
+    }
+
+
 def _strict_int(value: Any, field_name: str) -> int:
     if isinstance(value, bool):
         raise ValueError(f"{field_name} must be an integer, got bool")
@@ -92,6 +307,24 @@ def select_bucket(seq_len: int, buckets: Sequence[int] = DEFAULT_GRAPH_BUCKETS) 
         return None
     idx = bisect_left(ordered, seq_i)
     return ordered[idx] if idx < len(ordered) else None
+
+
+def select_block_bidir_bucket(
+    prefix_len: int,
+    num_questions: int,
+    suffix_len: int,
+    *,
+    prefix_buckets: Sequence[int] = DEFAULT_BLOCK_BIDIR_PREFIX_BUCKETS,
+    question_buckets: Sequence[int] = DEFAULT_BLOCK_BIDIR_QUESTION_BUCKETS,
+    suffix_buckets: Sequence[int] = DEFAULT_BLOCK_BIDIR_SUFFIX_BUCKETS,
+) -> tuple[int, int, int] | None:
+    """Select the smallest ``(P_bucket, M_bucket, S_bucket)`` covering a shared-state batch."""
+    p_b = select_bucket(prefix_len, prefix_buckets)
+    m_b = select_bucket(num_questions, question_buckets)
+    s_b = select_bucket(suffix_len, suffix_buckets)
+    if p_b is None or m_b is None or s_b is None:
+        return None
+    return (p_b, m_b, s_b)
 
 
 def build_bucket_mask_and_readout(
@@ -351,6 +584,73 @@ def is_graph_runner_reserved(runner: Any) -> bool:
     if stats is not None and getattr(stats, "mode", "off") != "off":
         return True
     return False
+
+
+def is_block_bidir_runner_reserved(runner: Any) -> bool:
+    """Return True when a block-bidirectional runner is unclosed and reserved (mode != 'off' or active/captured)."""
+    if runner is None or getattr(runner, "_closed", False):
+        return False
+    if getattr(runner, "_graph_slots", None):
+        return True
+    stats = getattr(runner, "stats", None)
+    if stats is not None and (
+        getattr(stats, "cuda_graph_captured_buckets", None)
+        or getattr(stats, "enabled", False)
+        or getattr(stats, "cuda_graph_enabled", False)
+    ):
+        return True
+    if getattr(runner, "_base_enabled", False) and (
+        stats is None or getattr(stats, "reason", None) == "training_mode"
+    ):
+        return True
+    owner_ref = getattr(runner, "_owner_predictor_ref", None)
+    if owner_ref is not None:
+        owner = owner_ref() if callable(owner_ref) else owner_ref
+        if owner is None or getattr(owner, "_closed", False):
+            return False
+    if stats is not None and getattr(stats, "mode", "off") != "off":
+        return True
+    return False
+
+
+def module_has_hooks_or_override(mod: Any) -> bool:
+    """Return True when ``mod`` has external forward hooks or an unmanaged instance forward override."""
+    if mod is None:
+        return False
+    if (
+        getattr(mod, "_hf_hook", None) is not None
+        or bool(getattr(mod, "_forward_hooks", None))
+        or bool(getattr(mod, "_forward_pre_hooks", None))
+    ):
+        return True
+    inst_dict = getattr(mod, "__dict__", None)
+    if isinstance(inst_dict, Mapping) and "forward" in inst_dict:
+        fwd = inst_dict["forward"]
+        func = getattr(fwd, "__func__", fwd)
+        if not getattr(func, "_sensenova_managed_forward", False):
+            return True
+    return False
+
+
+def safe_cuda_empty_cache(device: Any) -> None:
+    """Release cached CUDA allocator blocks on ``device`` without masking sticky device faults."""
+    if device is None or getattr(device, "type", "") != "cuda":
+        return
+    try:
+        import torch
+    except ImportError:
+        return
+    if torch is None:
+        return
+    try:
+        if torch.cuda.is_available():
+            with torch.cuda.device(device):
+                torch.cuda.empty_cache()
+    except Exception as exc:
+        if is_unrecoverable_device_error(exc):
+            if isinstance(exc, UnrecoverableDeviceError):
+                raise
+            raise UnrecoverableDeviceError(str(exc)) from exc
 
 
 def tag_module_tree_owner(root: Any, attr_name: str, owner: Any) -> None:

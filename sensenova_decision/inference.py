@@ -35,6 +35,7 @@ from .coarse_to_fine import (
 from .media import _image as _decode_rgb_image
 from .processing import DecisionProcessor, _structured_image
 from .fast_runtime import (
+    BlockBidirectionalRunner,
     BucketedCUDAGraphRunner,
     DEFAULT_QUANTIZATION_MODE,
     WARMUP_GRAPH_BUCKETS,
@@ -45,6 +46,9 @@ from .fast_runtime import (
     install_fast_prefill,
     probe_linear_attention_fast_path,
     release_fla_lease,
+    resolve_attention_config_flags,
+    resolve_block_bidirectional_cuda_graph_mode,
+    resolve_block_bidirectional_mode,
     resolve_cuda_graph_mode,
     resolve_quantization_mode,
     resolve_target_device,
@@ -52,6 +56,7 @@ from .fast_runtime import (
 )
 from .fast_runtime.constants import (
     clear_module_tree_owner,
+    is_block_bidir_runner_reserved,
     is_graph_runner_reserved,
     iter_module_tree,
     iter_module_tree_owners,
@@ -142,6 +147,41 @@ def _disabled_prefill(reason: str) -> dict:
     }
 
 
+def _apply_checkpoint_attention_config(backbone: dict, checkpoint_dir: Path) -> str:
+    cfg_path = checkpoint_dir / "config.json"
+    if not cfg_path.is_file():
+        return "builtin_config"
+    try:
+        raw_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"Invalid checkpoint config.json at {cfg_path}: {exc}") from exc
+    if not isinstance(raw_cfg, dict):
+        raise ValueError(f"Expected JSON object in checkpoint config.json at {cfg_path}")
+
+    raw_text = raw_cfg.get("text_config")
+    if raw_text is not None and not isinstance(raw_text, dict):
+        raise ValueError("checkpoint config.json text_config must be an object")
+    text_src = raw_text if isinstance(raw_text, dict) else {}
+
+    flags = resolve_attention_config_flags(raw_cfg, text_src, prefix="checkpoint")
+    if not flags["found_any"]:
+        return "builtin_config"
+
+    target_text = dict(backbone.get("text_config", {}))
+    if flags["has_causal"]:
+        target_text["is_causal"] = flags["is_causal"]
+    if flags["root_has_bb"]:
+        backbone["block_bidirectional_prefix"] = flags["root_bb"]
+    if flags["text_has_bb"]:
+        target_text["block_bidirectional_prefix"] = flags["text_bb"]
+    if flags["root_mode"] is not None:
+        backbone["attention_mode"] = flags["root_mode"]
+    if flags["text_mode"] is not None:
+        target_text["attention_mode"] = flags["text_mode"]
+    backbone["text_config"] = target_text
+    return "checkpoint_config"
+
+
 def _assert_model_available_for_predictor(model) -> None:
     """Reject runtime-owned or already quantized models before changing their state."""
     for pred in iter_module_tree_owners(model, "_sensenova_predictor_ref"):
@@ -151,15 +191,25 @@ def _assert_model_available_for_predictor(model) -> None:
                 "Call predictor.close() on the existing Predictor before wrapping it again."
             )
     runners = list(iter_module_tree_owners(model, "_sensenova_graph_runner_ref"))
+    bb_runners = list(iter_module_tree_owners(model, "_sensenova_block_bidir_runner_ref"))
     for obj in (model, getattr(model, "model", None)):
         r = getattr(obj, "_graph_runner", None) if obj is not None else None
         if r is not None:
             runners.append(r)
+        bbr = getattr(obj, "_block_bidir_runner", None) if obj is not None else None
+        if bbr is not None:
+            bb_runners.append(bbr)
     for runner in runners:
         if is_graph_runner_reserved(runner):
             raise RuntimeError(
                 "Model or shared submodule already has an active or captured CUDA Graph runner. "
                 "Close the existing graph runner before creating a Predictor."
+            )
+    for bb_runner in bb_runners:
+        if is_block_bidir_runner_reserved(bb_runner):
+            raise RuntimeError(
+                "Model or shared submodule already has an unclosed BlockBidirectionalRunner. "
+                "Close the existing runner before creating a Predictor."
             )
     # BF16 fusion also sets _quantization_active, and shared layers may lack a root flag.
     if any(getattr(mod, "_is_quantized_linear", False) for mod in iter_module_tree(model)):
@@ -186,6 +236,8 @@ class Predictor:
         fast_kernels=True,
         cuda_graph=None,
         configured_cuda_graph=None,
+        block_bidirectional="auto",
+        configured_block_bidirectional=None,
         quantization=DEFAULT_QUANTIZATION_MODE,
         configured_quantization=None,
         defer_warmup=False,
@@ -198,6 +250,7 @@ class Predictor:
         image_max_pixels=None,
         coarse_to_fine=None,
         max_forward_passes=None,
+        capability_source="model_config",
     ):
         _assert_model_available_for_predictor(model)
         self.model = model
@@ -224,6 +277,8 @@ class Predictor:
             if configured_cuda_graph is None
             else resolve_cuda_graph_mode(configured_cuda_graph, env={})
         )
+        if cuda_graph is not None:
+            resolve_cuda_graph_mode(cuda_graph, env={})
         explicit_cuda_graph = bool(env_cuda_graph) or (cuda_graph is not None)
         requested_cuda_graph = resolve_cuda_graph_mode(
             default_bf16_graph if cuda_graph is None else cuda_graph
@@ -233,6 +288,16 @@ class Predictor:
             if (configured_cuda_graph is None and cuda_graph is not None)
             else default_bf16_graph
         )
+        resolve_block_bidirectional_mode(block_bidirectional, env={})
+        raw_configured_bb = (
+            block_bidirectional
+            if configured_block_bidirectional is None
+            else configured_block_bidirectional
+        )
+        self.configured_block_bidirectional_mode = resolve_block_bidirectional_mode(
+            raw_configured_bb, env={}
+        )
+        self.block_bidirectional_mode = resolve_block_bidirectional_mode(block_bidirectional)
         raw_configured_quant = (
             quantization if configured_quantization is None else configured_quantization
         )
@@ -292,6 +357,8 @@ class Predictor:
         self._fla_lease_id: str | None = None
         self.graph_runner: BucketedCUDAGraphRunner | None = None
         self._init_graph_runner: BucketedCUDAGraphRunner | None = None
+        self.block_bidirectional_runner: BlockBidirectionalRunner | None = None
+        self._init_block_bidir_runner: BlockBidirectionalRunner | None = None
         prefill_was_installed = has_fast_prefill_installed(self.model)
         self._installed_prefill_here = False
 
@@ -341,6 +408,39 @@ class Predictor:
             self.model._graph_runner = self.graph_runner
             tag_module_tree_owner(self.model, "_sensenova_graph_runner_ref", self.graph_runner)
 
+            # 3D multi-question CUDA Graphs default to off (eager) to avoid >21 GiB
+            # private graph pool OOM on 32 GiB GPUs and 3D bucket padding overhead.
+            # When quantization is active or cuda_graph="off", 3D graphs stay strictly off.
+            env_bb_graph = os.environ.get("SENSENOVA_BLOCK_BIDIR_CUDA_GRAPH", "").strip()
+            if quant_active or bool(getattr(self.model, "_quantization_active", False)):
+                bb_graph_mode = "off"
+                bb_graph_disabled_reason: str | None = "quantization_active"
+            elif effective_graph_mode == "off":
+                bb_graph_mode = "off"
+                bb_graph_disabled_reason = "mode_off"
+            elif env_bb_graph:
+                bb_graph_mode = resolve_block_bidirectional_cuda_graph_mode(None)
+                bb_graph_disabled_reason = None
+            else:
+                bb_graph_mode = "off"
+                bb_graph_disabled_reason = "eager_default"
+
+            self.block_bidirectional_runner = BlockBidirectionalRunner(
+                self.model,
+                mode=self.block_bidirectional_mode,
+                configured_mode=self.configured_block_bidirectional_mode,
+                fast_kernels=self.fast_kernels,
+                cuda_graph_mode=bb_graph_mode,
+                cuda_graph_disabled_reason=bb_graph_disabled_reason,
+                capability_source=capability_source,
+                _owner_predictor=self,
+            )
+            self._init_block_bidir_runner = self.block_bidirectional_runner
+            self.model._block_bidir_runner = self.block_bidirectional_runner
+            tag_module_tree_owner(
+                self.model, "_sensenova_block_bidir_runner_ref", self.block_bidirectional_runner
+            )
+
             if self.cuda_graph_mode == "auto" and not defer_warmup:
                 self.warmup_cuda_graphs()
         except BaseException:
@@ -385,6 +485,16 @@ class Predictor:
                 if self.graph_runner is not None
                 else {"enabled": False, "mode": "off", "configured_mode": self.configured_cuda_graph_mode}
             ),
+            "block_bidirectional": (
+                self.block_bidirectional_runner.stats.to_dict()
+                if self.block_bidirectional_runner is not None
+                else {
+                    "enabled": False,
+                    "mode": self.block_bidirectional_mode,
+                    "configured_mode": self.configured_block_bidirectional_mode,
+                    "reason": "closed",
+                }
+            ),
             "fp32_heads": dict(self.fp32_heads),
             "readout_precision": {k: dict(v) for k, v in self.readout_precision.items()},
             "image_max_pixels": self.image_max_pixels,
@@ -405,15 +515,31 @@ class Predictor:
                     owned_runners.append(r)
             self.graph_runner = None
             self._init_graph_runner = None
+            owned_bb_runners: list[object] = []
+            for attr in ("block_bidirectional_runner", "_init_block_bidir_runner"):
+                bbr = getattr(self, attr, None)
+                if bbr is not None and not any(bbr is existing for existing in owned_bb_runners):
+                    owned_bb_runners.append(bbr)
+            self.block_bidirectional_runner = None
+            self._init_block_bidir_runner = None
             model = getattr(self, "model", None)
             for runner in owned_runners:
                 if model is not None:
                     clear_module_tree_owner(model, "_sensenova_graph_runner_ref", runner)
                 runner.close()
+            for bb_runner in owned_bb_runners:
+                if model is not None:
+                    clear_module_tree_owner(model, "_sensenova_block_bidir_runner_ref", bb_runner)
+                bb_runner.close()
             if model is not None:
                 current_runner = getattr(model, "_graph_runner", None)
                 if current_runner is not None and any(current_runner is r for r in owned_runners):
                     model._graph_runner = None
+                current_bb_runner = getattr(model, "_block_bidir_runner", None)
+                if current_bb_runner is not None and any(
+                    current_bb_runner is r for r in owned_bb_runners
+                ):
+                    model._block_bidir_runner = None
                 clear_module_tree_owner(model, "_sensenova_predictor_ref", self)
                 if getattr(self, "_installed_prefill_here", False):
                     self._installed_prefill_here = False
@@ -544,24 +670,70 @@ class Predictor:
                     _bbox_contexts=bbox_contexts,
                     _defer_bbox=(eff_c2f.coarse_max_pixels != effective_base_px),
                 )
+            bb_runner = self.block_bidirectional_runner
+            if bb_runner is not None and callable(getattr(bb_runner, "sync_eligibility", None)):
+                bb_runner.sync_eligibility()
+            bb_active = bool(bb_runner is not None and bb_runner.stats.enabled)
+            num_raw_qs = len(raw_qs) if isinstance(raw_qs, (dict, list)) else 0
+            # Only compute state_prefix_len / enable prefix tokenization cache for
+            # N >= 2 requests; N == 1 strictly bypasses block-bidirectional execution.
+            use_bb_encode = bool(bb_active and num_raw_qs >= 2)
+            if isinstance(self.processor, DecisionProcessor):
+                encode_kwargs["use_prefix_cache"] = use_bb_encode
+                encode_kwargs["compute_state_prefix_len"] = use_bb_encode
             encoded_questions = self._encode_checked(encode_payload, **encode_kwargs)
             budget = ForwardPassBudget(
                 self.max_forward_passes, total_questions=len(encoded_questions)
             )
 
+            standard_items = [
+                (qid, question)
+                for qid, question in encoded_questions
+                if not (bbox_contexts is not None and qid in bbox_contexts)
+            ]
+            use_bb_multi = bb_active and len(standard_items) >= 2
+
             raw_answers = {}
             run_device = _infer_model_device(self.model)
             cuda_ctx = torch.cuda.device(run_device) if run_device.type == "cuda" else nullcontext()
             with cuda_ctx:
-                for qid, question in encoded_questions:
-                    if bbox_contexts is not None and qid in bbox_contexts:
-                        ans = self._run_c2f_question(question, bbox_contexts[qid], eff_c2f, budget)
-                    else:
+                if use_bb_multi:
+                    assert bb_runner is not None
+                    criteria_by_qid = {}
+                    for qid, question in standard_items:
                         budget.require_base()
-                        ans, _ = self._invoke_model(
-                            question, encode_payload["questions"][qid].get("criteria"), budget
-                        )
-                    raw_answers[qid] = ans
+                        budget.record_tokens(int(question.inputs["input_ids"].numel()))
+                        criteria_by_qid[qid] = encode_payload["questions"][qid].get("criteria")
+                    standard_answers = bb_runner.predict_questions(
+                        standard_items,
+                        criteria_by_qid,
+                        sequential_fn=self.model,
+                    )
+                    for qid, question in encoded_questions:
+                        if bbox_contexts is not None and qid in bbox_contexts:
+                            raw_answers[qid] = self._run_c2f_question(
+                                question, bbox_contexts[qid], eff_c2f, budget
+                            )
+                        else:
+                            raw_answers[qid] = standard_answers[qid]
+                else:
+                    # Strictly bypass BlockBidirectionalRunner for N == 1 (or when <2
+                    # standard questions exist) to preserve native 24-GDN + 8-full-bi behavior.
+                    if (
+                        bb_active
+                        and len(encoded_questions) == 1
+                        and callable(getattr(bb_runner, "record_single_question_bypass", None))
+                    ):
+                        bb_runner.record_single_question_bypass()
+                    for qid, question in encoded_questions:
+                        if bbox_contexts is not None and qid in bbox_contexts:
+                            ans = self._run_c2f_question(question, bbox_contexts[qid], eff_c2f, budget)
+                        else:
+                            budget.require_base()
+                            ans, _ = self._invoke_model(
+                                question, encode_payload["questions"][qid].get("criteria"), budget
+                            )
+                        raw_answers[qid] = ans
             tokens = budget.input_tokens
             answers, profile_meta = self.calibrator.apply_answers_with_meta(
                 raw_answers, profile=effective_profile
@@ -612,6 +784,8 @@ def load_model(
     fast_kernels=True,
     cuda_graph=None,
     configured_cuda_graph=None,
+    block_bidirectional="auto",
+    configured_block_bidirectional=None,
     quantization=DEFAULT_QUANTIZATION_MODE,
     configured_quantization=None,
     defer_warmup=False,
@@ -626,6 +800,27 @@ def load_model(
     max_forward_passes=None,
 ) -> Predictor:
     """Load a local model.safetensors file or a directory containing it."""
+    normalize_profile(profile, allow_none=False)
+    if cuda_graph is not None:
+        resolve_cuda_graph_mode(cuda_graph, env={})
+    if configured_cuda_graph is not None:
+        resolve_cuda_graph_mode(configured_cuda_graph, env={})
+    resolve_cuda_graph_mode("lazy" if cuda_graph is None else cuda_graph)
+    resolve_block_bidirectional_mode(block_bidirectional, env={})
+    raw_configured_bb = (
+        block_bidirectional
+        if configured_block_bidirectional is None
+        else configured_block_bidirectional
+    )
+    resolve_block_bidirectional_mode(raw_configured_bb, env={})
+    resolve_block_bidirectional_mode(block_bidirectional)
+    resolve_quantization_mode(quantization, env={})
+    raw_configured_quant = (
+        quantization if configured_quantization is None else configured_quantization
+    )
+    resolve_quantization_mode(raw_configured_quant, env={})
+    resolve_quantization_mode(quantization)
+
     path = Path(model_path).expanduser()
     if path.is_dir():
         path /= "model.safetensors"
@@ -634,7 +829,9 @@ def load_model(
     target_device = _device(device)
     bundled = Path(__file__).with_name("config.json")
     config = json.loads(bundled.read_text(encoding="utf-8"))
-    backbone, head = config["backbone"], dict(config["head"])
+    backbone = dict(config["backbone"])
+    head = dict(config["head"])
+    capability_source = _apply_checkpoint_attention_config(backbone, path.parent)
     override_px = validate_image_max_pixels(image_max_pixels, allow_none=True)
     if override_px is None:
         override_px = load_checkpoint_image_max_pixels(path.parent, bundled)
@@ -670,6 +867,8 @@ def load_model(
         fast_kernels=fast_kernels,
         cuda_graph=cuda_graph,
         configured_cuda_graph=configured_cuda_graph,
+        block_bidirectional=block_bidirectional,
+        configured_block_bidirectional=configured_block_bidirectional,
         quantization=quantization,
         configured_quantization=configured_quantization,
         defer_warmup=defer_warmup,
@@ -682,4 +881,5 @@ def load_model(
         image_max_pixels=override_px,
         coarse_to_fine=coarse_to_fine,
         max_forward_passes=max_forward_passes,
+        capability_source=capability_source,
     )

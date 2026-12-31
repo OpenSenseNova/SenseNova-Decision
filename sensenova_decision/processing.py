@@ -6,6 +6,7 @@ import json
 import os
 import re
 from bisect import bisect_left
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 import torch
@@ -41,6 +42,175 @@ class EncodedQuestion:
     keys: list[str]
     positions: list[int]
     duration: float | None
+    state_prefix_len: int | None = None
+
+
+_VERIFIED_QWEN_SPLIT_REGEX = (
+    r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}|"
+    r" ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+)
+
+
+def _valid_offset_pair(entry) -> tuple[int, int] | None:
+    if not isinstance(entry, (tuple, list)) or len(entry) != 2:
+        return None
+    start, end = entry[0], entry[1]
+    if type(start) is not int or type(end) is not int or start < 0 or end < start:
+        return None
+    return start, end
+
+
+def _find_verified_offset_split(
+    offsets,
+    expected_len: int,
+    split_char: int,
+    start_idx: int = 1,
+    *,
+    max_char: int | None = None,
+) -> int | None:
+    if offsets is None or isinstance(offsets, (str, bytes, Mapping)):
+        return None
+    try:
+        n_offsets = len(offsets)
+    except TypeError:
+        return None
+    if (
+        n_offsets != expected_len
+        or expected_len < 2
+        or start_idx < 1
+        or start_idx >= expected_len
+        or split_char <= 0
+    ):
+        return None
+    if max_char is not None and split_char >= max_char:
+        return None
+    try:
+        prev_pair = _valid_offset_pair(offsets[0])
+    except (TypeError, IndexError, KeyError):
+        return None
+    if prev_pair is None or (max_char is not None and prev_pair[1] > max_char):
+        return None
+    found_idx: int | None = None
+    for idx in range(1, expected_len):
+        try:
+            cur_pair = _valid_offset_pair(offsets[idx])
+        except (TypeError, IndexError, KeyError):
+            return None
+        if cur_pair is None or (max_char is not None and cur_pair[1] > max_char):
+            return None
+        if cur_pair[0] < prev_pair[0] or cur_pair[1] < prev_pair[1]:
+            return None
+        if idx >= start_idx and found_idx is None and prev_pair[1] == split_char and cur_pair[0] == split_char:
+            found_idx = idx
+        prev_pair = cur_pair
+    return found_idx
+
+
+def _verified_normalizer_spec(spec) -> bool:
+    if spec is None:
+        return True
+    if not isinstance(spec, dict):
+        return False
+    ntype = spec.get("type")
+    if ntype in ("NFC", "NFD", "NFKC", "NFKD"):
+        return True
+    if ntype == "Sequence":
+        items = spec.get("normalizers")
+        return isinstance(items, list) and all(_verified_normalizer_spec(item) for item in items)
+    return False
+
+
+def _verified_pre_tokenizer_spec(spec, *, in_sequence: bool = False) -> tuple[bool, bool]:
+    if not isinstance(spec, dict):
+        return False, False
+    ptype = spec.get("type")
+    if ptype in ("Whitespace", "WhitespaceSplit"):
+        return True, True
+    if ptype == "Digits":
+        return in_sequence, False
+    if ptype == "ByteLevel":
+        if spec.get("add_prefix_space") is not False:
+            return False, False
+        if spec.get("use_regex") is True:
+            return True, True
+        return in_sequence, False
+    if ptype == "Split":
+        if spec.get("behavior") != "Isolated" or spec.get("invert", False) is not False:
+            return False, False
+        pat = spec.get("pattern")
+        if not isinstance(pat, dict):
+            return False, False
+        regex = pat.get("Regex")
+        literal = pat.get("String")
+        if regex in (r"[\s\S]", _VERIFIED_QWEN_SPLIT_REGEX, r"\s+") or literal == "\n":
+            return True, True
+        return False, False
+    if ptype == "Sequence":
+        items = spec.get("pretokenizers")
+        if not isinstance(items, list) or not items:
+            return False, False
+        has_splitter = False
+        for item in items:
+            ok, splits_newline = _verified_pre_tokenizer_spec(item, in_sequence=True)
+            if not ok:
+                return False, False
+            has_splitter = has_splitter or splits_newline
+        return has_splitter, has_splitter
+    return False, False
+
+
+def _is_verified_seam_safe_fast_backend(backend, prefix: str, anchor: str) -> bool:
+    if not type(backend).__module__.startswith("tokenizers"):
+        return False
+    model = getattr(backend, "model", None)
+    if type(model).__name__ not in ("BPE", "WordLevel"):
+        return False
+    try:
+        norm = getattr(backend, "normalizer", None)
+        norm_spec = json.loads(norm.__getstate__()) if norm is not None else None
+        if not _verified_normalizer_spec(norm_spec):
+            return False
+        pre_tok = getattr(backend, "pre_tokenizer", None)
+        if pre_tok is None:
+            return False
+        pre_spec = json.loads(pre_tok.__getstate__())
+        pre_ok, splits_newline = _verified_pre_tokenizer_spec(pre_spec)
+        if not (pre_ok and splits_newline):
+            return False
+        post_proc = getattr(backend, "post_processor", None)
+        if post_proc is not None:
+            post_spec = json.loads(post_proc.__getstate__())
+            if not isinstance(post_spec, dict) or post_spec.get("type") not in (
+                "ByteLevel",
+                "TemplateProcessing",
+            ):
+                return False
+        added_decoder_fn = getattr(backend, "get_added_tokens_decoder", None)
+        if not callable(added_decoder_fn):
+            return False
+        added_decoder = added_decoder_fn()
+        if not isinstance(added_decoder, dict):
+            return False
+        for added in added_decoder.values():
+            if (
+                getattr(added, "normalized", False)
+                or getattr(added, "lstrip", False)
+                or getattr(added, "rstrip", False)
+                or getattr(added, "single_word", False)
+            ):
+                return False
+            content = getattr(added, "content", None)
+            if not isinstance(content, str):
+                return False
+            if len(content) >= 2:
+                for k in range(1, len(content)):
+                    if prefix.endswith(content[:k]):
+                        right = content[k:]
+                        if anchor.startswith(right) or right.startswith(anchor):
+                            return False
+    except Exception:
+        return False
+    return True
 
 
 def _text(value):
@@ -261,7 +431,7 @@ class DecisionProcessor:
     def _ids(self, prompt):
         return self.tokenizer.encode(prompt, add_special_tokens=False)
 
-    def _render(self, question, state, order, video, structured=False):
+    def _render_parts(self, question, state, order, video, structured=False):
         if not isinstance(question, dict):
             raise InputValidationError("Each question must be an object")
         kind = question.get("type")
@@ -304,7 +474,9 @@ class DecisionProcessor:
                     "Locate the requested object. Read four normalized xyxy coordinates; "
                     "do not generate explanatory text."
                 )
-                user = f"State:\n{state.replace('<image>', IMAGE)}\n\nObject to locate:\n{query}\n"
+                prefix_user = f"State:\n{state.replace('<image>', IMAGE)}\n\n"
+                anchor = "Object to locate:\n"
+                suffix_user = f"{anchor}{query}\n"
             else:
                 if not video:
                     raise InputValidationError("temporal_grounding requires a video")
@@ -312,7 +484,9 @@ class DecisionProcessor:
                     "Locate the requested event in the full video. Read normalized "
                     "start and end positions; do not generate explanatory text."
                 )
-                user = f"{video}State:\n{state}\nEvent to locate:\n{query}\n"
+                prefix_user = f"{video}State:\n{state}\n"
+                anchor = "Event to locate:\n"
+                suffix_user = f"{anchor}{query}\n"
             readout = "\n".join(self.markers[kind]["markers"])
         else:
             criteria = _criteria(kind, question.get("criteria"), len(self.codes), 1 if structured else 2)
@@ -324,14 +498,152 @@ class DecisionProcessor:
                 state, options = _resolve_option_images(state, options)
             system = SYSTEM
             query = query or "Choose the best matching option."
-            user = (
-                f"State:\n{video}{state.replace('<image>', IMAGE)}\n\nQuestion 0:\n"
-                f"Task type: {kind}\n{query}\nOptions:\n"
+            prefix_user = f"State:\n{video}{state.replace('<image>', IMAGE)}\n\n"
+            anchor = "Question 0:\n"
+            suffix_user = (
+                f"{anchor}Task type: {kind}\n{query}\nOptions:\n"
+                + "".join(f"{code}: {_text(k)}: {v}\n" for code, (k, v) in zip(self.codes, options.items()))
             )
-            user += "".join(f"{code}: {_text(k)}: {v}\n" for code, (k, v) in zip(self.codes, options.items()))
             readout = READOUT
-        prompt = f"<|im_start|>system\n{system}<|im_end|>\n<|im_start|>user\n{user}{ASSISTANT}{readout}"
-        return prompt, list(options)
+        prefix = f"<|im_start|>system\n{system}<|im_end|>\n<|im_start|>user\n{prefix_user}"
+        suffix = f"{suffix_user}{ASSISTANT}{readout}"
+        return prefix, anchor, suffix, list(options)
+
+    def _render(self, question, state, order, video, structured=False):
+        prefix, _, suffix, keys = self._render_parts(question, state, order, video, structured)
+        return prefix + suffix, keys
+
+    def _fast_backend(self):
+        if not getattr(self.tokenizer, "is_fast", False):
+            return None
+        backend = getattr(self.tokenizer, "_tokenizer", None)
+        if backend is None or not callable(getattr(backend, "encode", None)):
+            return None
+        cls_encode = getattr(type(self.tokenizer), "encode", None)
+        inst_encode = getattr(self.tokenizer, "encode", None)
+        if getattr(inst_encode, "__func__", None) is not cls_encode:
+            return None
+        return backend
+
+    def _verify_split_from_full_ids(self, full_ids, prefix, suffix, prefix_ids_memo):
+        if prefix_ids_memo is not None and prefix in prefix_ids_memo:
+            p_ids = prefix_ids_memo[prefix]
+        else:
+            p_ids = self._ids(prefix)
+            if prefix_ids_memo is not None:
+                prefix_ids_memo[prefix] = p_ids
+        if p_ids and len(p_ids) < len(full_ids) and full_ids[: len(p_ids)] == p_ids:
+            s_ids = self._ids(suffix)
+            if s_ids and full_ids[len(p_ids) :] == s_ids:
+                return len(p_ids)
+        return None
+
+    def _encode_prompt_ids(
+        self,
+        prefix,
+        anchor,
+        suffix,
+        prefix_cache,
+        *,
+        compute_state_prefix_len=None,
+        prefix_ids_memo=None,
+    ):
+        backend = self._fast_backend()
+        valid_layout = (
+            prefix.startswith("<|im_start|>system\n")
+            and "<|im_end|>\n<|im_start|>user\n" in prefix
+            and prefix.endswith("\n")
+            and anchor.endswith("\n")
+            and suffix.startswith(anchor)
+        )
+        if prefix_cache is not None and backend is not None and valid_layout:
+            cache_key = (prefix, anchor)
+            if cache_key not in prefix_cache:
+                seam_proven = _is_verified_seam_safe_fast_backend(backend, prefix, anchor)
+                full_text = prefix + suffix
+                enc = backend.encode(full_text, add_special_tokens=False)
+                full_ids = list(enc.ids)
+                offsets = getattr(enc, "offsets", None)
+                split_char = len(prefix)
+                anchor_end = split_char + len(anchor)
+                split_idx = _find_verified_offset_split(
+                    offsets, len(full_ids), split_char, 1, max_char=len(full_text)
+                )
+                anchor_idx = (
+                    _find_verified_offset_split(
+                        offsets, len(full_ids), anchor_end, split_idx + 1, max_char=len(full_text)
+                    )
+                    if split_idx is not None
+                    else None
+                )
+                verified_idx: int | None = None
+                if split_idx is not None and (seam_proven or compute_state_prefix_len is True):
+                    verified_idx = self._verify_split_from_full_ids(
+                        full_ids, prefix, suffix, prefix_ids_memo
+                    )
+                    if verified_idx != split_idx:
+                        split_idx = None
+                        anchor_idx = None
+                if seam_proven and split_idx is not None and anchor_idx is not None:
+                    prefix_ids = full_ids[:split_idx]
+                    expected_suffix_ids = full_ids[split_idx:]
+                    anchor_ids = full_ids[split_idx:anchor_idx]
+                    suffix_ids = list(backend.encode(suffix, add_special_tokens=False).ids)
+                    if (
+                        anchor_ids
+                        and suffix_ids == expected_suffix_ids
+                        and suffix_ids[: len(anchor_ids)] == anchor_ids
+                    ):
+                        prefix_cache[cache_key] = (prefix_ids, anchor_ids)
+                    else:
+                        prefix_cache[cache_key] = None
+                else:
+                    prefix_cache[cache_key] = None
+                if split_idx is None and compute_state_prefix_len is True:
+                    split_idx = (
+                        verified_idx
+                        if verified_idx is not None
+                        else self._verify_split_from_full_ids(
+                            full_ids, prefix, suffix, prefix_ids_memo
+                        )
+                    )
+                return full_ids, split_idx
+            cached = prefix_cache[cache_key]
+            if cached is not None:
+                prefix_ids, anchor_ids = cached
+                suffix_ids = list(backend.encode(suffix, add_special_tokens=False).ids)
+                if suffix_ids[: len(anchor_ids)] == anchor_ids:
+                    return prefix_ids + suffix_ids, len(prefix_ids)
+
+        if compute_state_prefix_len is False:
+            return self._ids(prefix + suffix), None
+
+        if backend is not None and valid_layout:
+            full_text = prefix + suffix
+            enc = backend.encode(full_text, add_special_tokens=False)
+            full_ids = list(enc.ids)
+            offsets = getattr(enc, "offsets", None)
+            split_idx = _find_verified_offset_split(
+                offsets, len(full_ids), len(prefix), 1, max_char=len(full_text)
+            )
+            if split_idx is not None and compute_state_prefix_len is True:
+                verified_idx = self._verify_split_from_full_ids(
+                    full_ids, prefix, suffix, prefix_ids_memo
+                )
+                if verified_idx != split_idx:
+                    split_idx = verified_idx
+            elif split_idx is None and compute_state_prefix_len is True:
+                split_idx = self._verify_split_from_full_ids(
+                    full_ids, prefix, suffix, prefix_ids_memo
+                )
+            return full_ids, split_idx
+
+        full_ids = self._ids(prefix + suffix)
+        if compute_state_prefix_len is True and valid_layout:
+            return full_ids, self._verify_split_from_full_ids(
+                full_ids, prefix, suffix, prefix_ids_memo
+            )
+        return full_ids, None
 
     def encode_bbox_for_image(self, prompt: str, image, *, image_max_pixels: int | None = None) -> EncodedQuestion:
         """Encode one pre-rendered bbox prompt against a single image or refinement crop."""
@@ -349,7 +661,16 @@ class DecisionProcessor:
         inputs = {"input_ids": tokens, "attention_mask": torch.ones_like(tokens), **features, "mm_token_type_ids": tokens.eq(image_id).int()}
         return EncodedQuestion("bbox", inputs, [], [ids.index(m) for m in markers], None)
 
-    def encode(self, payload, *, image_max_pixels=None, _bbox_contexts=None, _defer_bbox=False):
+    def encode(
+        self,
+        payload,
+        *,
+        image_max_pixels=None,
+        _bbox_contexts=None,
+        _defer_bbox=False,
+        use_prefix_cache: bool = False,
+        compute_state_prefix_len: bool | None = None,
+    ):
         """Yield one CPU input per question, sharing identical consecutive image batches."""
         if not isinstance(payload, dict):
             raise InputValidationError("Expected a JSON object with state and questions")
@@ -413,6 +734,8 @@ class DecisionProcessor:
             limit = min(policy.get("video_max_input_tokens", self.model_limit), self.model_limit)
             features, video, duration = prepare_video(self.processor.video_processor, videos[0], policy)
 
+        prefix_cache = {} if (use_prefix_cache and len(questions) >= 2) else None
+        prefix_ids_memo = {} if compute_state_prefix_len is True else None
         for qid, question in questions.items():
             if not isinstance(qid, str) or not qid:
                 raise InputValidationError("Question IDs must be nonempty strings")
@@ -441,41 +764,71 @@ class DecisionProcessor:
                 evidence = "" if images and raw == {} else state
             else:
                 evidence = "<image>\n" * len(images) if images and raw == {} and kind != "bbox" else state
-            prompt, keys = self._render(question, evidence, order, video, structured)
+            prefix, anchor, suffix, keys = self._render_parts(question, evidence, order, video, structured)
             if _bbox_contexts is not None and kind == "bbox" and len(images) == 1:
-                _bbox_contexts[qid] = (prompt, images[0], structured)
+                _bbox_contexts[qid] = (prefix + suffix, images[0], structured)
                 if _defer_bbox:
                     yield qid, None
                     continue
-            ids = self._ids(prompt)
+            ids, raw_prefix_len = self._encode_prompt_ids(
+                prefix,
+                anchor,
+                suffix,
+                prefix_cache,
+                compute_state_prefix_len=compute_state_prefix_len,
+                prefix_ids_memo=prefix_ids_memo,
+            )
             row_features = features
             # Only the original task budget may trigger resampling. A smaller
             # runtime context must not silently change the selected frames.
             if videos and len(ids) > limit:
                 # Only a long question needs a smaller sample. Other questions
                 # retain the original shared frames and the full time span.
-                def count_tokens(prefix, q=question, text=evidence, indices=order):
-                    return len(self._ids(self._render(q, text, indices, prefix)[0]))
+                def count_tokens(prefix_v, q=question, text=evidence, indices=order):
+                    return len(self._ids(self._render(q, text, indices, prefix_v)[0]))
 
-                row_features, prefix, _ = prepare_video(
+                row_features, resampled_video, _ = prepare_video(
                     self.processor.video_processor,
                     videos[0],
                     {**policy, "video_max_input_tokens": limit},
                     count_tokens=count_tokens,
                 )
-                ids = self._ids(self._render(question, evidence, order, prefix)[0])
+                r_prefix, r_anchor, r_suffix, _ = self._render_parts(
+                    question, evidence, order, resampled_video, structured
+                )
+                ids, raw_prefix_len = self._encode_prompt_ids(
+                    r_prefix,
+                    r_anchor,
+                    r_suffix,
+                    None,
+                    compute_state_prefix_len=compute_state_prefix_len,
+                    prefix_ids_memo=prefix_ids_memo,
+                )
+            state_prefix_len = raw_prefix_len
             if images:
                 image_id = self.config["image_token_id"]
                 if image_lengths is None:
                     merge_area = self.processor.image_processor.merge_size**2
                     image_lengths = (features["image_grid_thw"].prod(-1) // merge_area).tolist()
+                prefix_img_count = (
+                    ids[:raw_prefix_len].count(image_id) if raw_prefix_len is not None else 0
+                )
                 ids = _expand_image_tokens(ids, image_id, image_lengths, limit, self.max_ctx)
+                if state_prefix_len is not None:
+                    if prefix_img_count <= len(image_lengths):
+                        state_prefix_len += sum(length - 1 for length in image_lengths[:prefix_img_count])
+                    else:
+                        state_prefix_len = None
             else:
                 _check_length(len(ids), limit, self.max_ctx)
             markers = self.markers[kind]["marker_token_ids"] if kind in self.markers else [self.readout]
             if any(ids.count(marker) != 1 for marker in markers) or ids[-1] != markers[-1]:
                 raise ValueError("Expected unique readout tokens at the end of the prompt")
             positions = [ids.index(m) for m in markers] if kind in self.markers else []
+            if state_prefix_len is not None:
+                min_ro = min(positions) if positions else (len(ids) - 1)
+                if state_prefix_len <= 0 or state_prefix_len > min_ro or state_prefix_len >= len(ids):
+                    state_prefix_len = None
             tokens = torch.tensor(ids, dtype=torch.long).unsqueeze(0)
             inputs = {"input_ids": tokens, "attention_mask": torch.ones_like(tokens)}
             inputs.update(row_features)
@@ -489,4 +842,11 @@ class DecisionProcessor:
                 if ids.count(video_id) != expected:
                     raise ValueError("Video tokens and patch grid disagree")
                 inputs["mm_token_type_ids"] = tokens.eq(video_id).long() * 2
-            yield qid, EncodedQuestion(kind, inputs, keys, positions, duration)
+            yield qid, EncodedQuestion(
+                kind,
+                inputs,
+                keys,
+                positions,
+                duration,
+                state_prefix_len=state_prefix_len,
+            )
